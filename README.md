@@ -9,6 +9,7 @@
   <img alt="C" src="https://img.shields.io/badge/engine-C-a21caf?style=flat-square&labelColor=0d1117&logo=c&logoColor=white">
   <img alt="AddressSanitizer and Valgrind" src="https://img.shields.io/badge/memcheck-ASan_%2B_Valgrind-a21caf?style=flat-square&labelColor=0d1117">
   <img alt="runtime ~5 s" src="https://img.shields.io/badge/runtime-~5_s-a21caf?style=flat-square&labelColor=0d1117">
+  <img alt="license MIT" src="https://img.shields.io/badge/license-MIT-a21caf?style=flat-square&labelColor=0d1117">
 </p>
 
 <p align="center"><sub>Parallel fork-per-test runner in C and Bash · fault injection through <code>--wrap</code> · one engine shared by three testers</sub></p>
@@ -141,6 +142,7 @@ Linux with `bash` 4.4+, `cc` (AddressSanitizer used when available), `nm`, `valg
 ```
 gnl-fairy/
 ├── assets/banner.svg    # this page's banner
+├── LICENSE              # MIT
 ├── run.sh               # the steps; its "fairy core" is shared by the trio
 ├── utils.c              # malloc and read wrappers, reference split; the C fairy core
 ├── gnl_fairy.h
@@ -153,4 +155,4 @@ gnl-fairy/
 
 ## 💖 Credits
 
-Created with ✨ by **sys-harmony**. Issues and new edge cases are welcome.
+Created with ✨ by **sys-harmony**. Issues and new edge cases are welcome. Released under the [MIT License](LICENSE).
