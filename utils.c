@@ -261,9 +261,125 @@ void	section(const char *title) {
 	puts(RESET);
 }
 
-/* Prints a test's output indented, without the "==pid==" prefixes, the "====="
- * rulers and the shadow memory map of sanitizer reports. */
+/* A sanitizer report, as print_log sums it up: what, where it starts in the
+ * project's code, and where the memory involved was allocated or freed. */
+typedef struct s_asan {
+	char	kind[128];		/* heap-buffer-overflow, SEGV... */
+	char	access[64];		/* WRITE of size 1 */
+	char	at[2][512];		/* the faulting frame in the project, its caller there */
+	char	region[128];	/* 0 bytes to the right of 1-byte region */
+	char	origin[16];		/* allocated, freed */
+	char	from[512];		/* the first project frame of that second stack */
+	char	hint[128];
+	int		stack;			/* 1 in the faulting stack, 2 in the second, 3 past it */
+}	t_asan;
+
+/* project_frame: a sanitizer stack line ("#0 0x4cf155 in fn /path/f.c:27:12")
+ * as "fn (f.c:27)" when it is the project's code: a source under the current
+ * directory (the project), outside the tester. 0 otherwise. */
+static int	project_frame(const char *line, char *out, size_t size) {
+	static char	cwd[4096];
+	const char	*tester = getenv("FAIRY_TESTER_DIR");
+	char		fn[256];
+	char		path[4096];
+	char		*p;
+	size_t		n;
+
+	/* "#0 0x4cf155 in fn /path/f.c:27:12": the path, which may hold spaces, runs to the end */
+	if (!(p = strstr(line, " in ")) || sscanf(p + 4, "%255s", fn) != 1)
+		return 0;
+	p += 4 + strlen(fn);
+	if (*p != ' ' || p[1] != '/')
+		return 0;
+	snprintf(path, sizeof(path), "%s", p + 1);
+	if (!*cwd && !getcwd(cwd, sizeof(cwd)))
+		return 0;
+	n = strlen(cwd);
+	if (strncmp(path, cwd, n) || path[n] != '/')
+		return 0;
+	n = tester ? strlen(tester) : 0;
+	if (n && !strncmp(path, tester, n) && path[n] == '/')
+		return 0;
+	p = strrchr(path, '/');
+	if ((p = strchr(p, ':')) && (p = strchr(p + 1, ':')))
+		*p = '\0';		/* the column */
+	snprintf(out, size, "%s (%s)", fn, path + strlen(cwd) + 1);
+	return 1;
+}
+
+/* Reads one line of a sanitizer report into a. */
+static void	asan_line(t_asan *a, const char *l) {
+	char		frame[512];
+	const char	*p;
+
+	if ((p = strstr(l, "AddressSanitizer: ")) && !a->kind[0]) {
+		p += 18;
+		snprintf(a->kind, sizeof(a->kind), "%.*s", (int)strcspn(p, " (:"), p);
+		if (!strncmp(p, "attempting ", 11))
+			snprintf(a->kind, sizeof(a->kind), "%.*s", (int)strcspn(p + 11, " (:") + 11, p);
+	} else if (!strncmp(l, "READ of size", 12) || !strncmp(l, "WRITE of size", 13))
+		snprintf(a->access, sizeof(a->access), "%.*s", (int)(strstr(l, " at ") ? strstr(l, " at ") - l : (long)strlen(l)), l);
+	else if (!strncmp(l, "The signal is caused by a ", 26))
+		snprintf(a->access, sizeof(a->access), "%.*s", (int)strcspn(l + 26, " "), l + 26);
+	else if (!strncmp(l, "Hint: ", 6))
+		snprintf(a->hint, sizeof(a->hint), "%s", l + 6);
+	else if ((p = strstr(l, " is located ")) && !a->region[0])
+		snprintf(a->region, sizeof(a->region), "%.*s", (int)strcspn(p + 12, "[") - (strchr(p + 12, '[') ? 1 : 0), p + 12);
+	else if (strstr(l, "allocated by thread") || strstr(l, "freed by thread")) {
+		if (a->stack < 2 && !strstr(l, "previously"))
+			snprintf(a->origin, sizeof(a->origin), "%s", strstr(l, "freed by") ? "freed" : "allocated");
+		a->stack = a->stack < 2 && a->origin[0] ? 2 : 3;
+	} else if (l[strspn(l, " ")] == '#') {
+		if (!a->stack)
+			a->stack = 1;
+		if (!project_frame(l, frame, sizeof(frame)))
+			return ;
+		if (a->stack == 1 && !a->at[0][0])
+			strcpy(a->at[0], frame);
+		else if (a->stack == 1 && !a->at[1][0] && strncmp(frame, a->at[0], strcspn(a->at[0], " ") + 1))
+			strcpy(a->at[1], frame);
+		else if (a->stack == 2 && !a->from[0])
+			strcpy(a->from, frame);
+	}
+}
+
+/* Prints the summary of a sanitizer report, or one line if it is the error
+ * printed just before: same kind, same faulting line, same allocation (a bug
+ * often fails many tests the same way, on blocks of other sizes). */
+static void	asan_print(const t_asan *a) {
+	static char	last[2048];
+	char		key[2048];
+	char		s[2048];
+	int			n;
+
+	snprintf(key, sizeof(key), "%s|%s|%s|%s|%s", a->kind, a->access, a->at[0], a->origin, a->from);
+	if (!strcmp(key, last)) {
+		printf("     ↳ AddressSanitizer: the same error as above\n");
+		return ;
+	}
+	strcpy(last, key);
+	n = snprintf(s, sizeof(s), "↳ AddressSanitizer: %s%s%s\n", a->kind, a->access[0] ? ", " : "", a->access);
+	if (a->at[0][0])
+		n += snprintf(s + n, sizeof(s) - n, "  at %s%s%s\n", a->at[0], a->at[1][0] ? ", called from " : "", a->at[1]);
+	else
+		n += snprintf(s + n, sizeof(s) - n, "  outside the project's code\n");
+	if (a->region[0] || a->from[0])
+		n += snprintf(s + n, sizeof(s) - n, "  %s%s%s%s%s\n", a->region, a->region[0] && a->from[0] ? " " : "",
+			a->from[0] ? a->origin : "", a->from[0] ? " at " : "", a->from);
+	if (a->hint[0])
+		snprintf(s + n, sizeof(s) - n, "  %s\n", a->hint);
+	for (char *l = s, *e; *l; l = e + 1) {
+		e = strchr(l, '\n');
+		printf("     %.*s\n", (int)(e - l), l);
+	}
+}
+
+/* Prints a test's output indented, without the "==pid==" prefixes and the
+ * "=====" rulers; a sanitizer report summed up (asan_print), whole with -v. */
 static void	print_log(const char *log) {
+	t_asan		a;
+	int			in_asan = 0;
+	char		line[1024];
 	const char	*end;
 	const char	*p;
 
@@ -276,10 +392,25 @@ static void	print_log(const char *log) {
 			continue ;
 		if (p - log == 2 && isdigit(*p) && *(p += strspn(p, "0123456789")) == '=' && p[1] == '=')
 			log = p + 2 + (p[2] == ' ');
+		if (!VERBOSE && !in_asan && !strncmp(log, "ERROR: AddressSanitizer: ", 25)) {
+			memset(&a, 0, sizeof(a));
+			in_asan = 1;
+		}
+		if (in_asan) {
+			snprintf(line, sizeof(line), "%.*s", (int)(end - log), log);
+			if (!strncmp(line, "SUMMARY: ", 9)) {
+				asan_print(&a);
+				return ;
+			}
+			asan_line(&a, line);
+			continue ;
+		}
 		if (!strncmp(log, "Shadow bytes around", 19))
 			return ;
 		printf("     %.*s\n", (int)(end - log), log);
 	}
+	if (in_asan)		/* cut short: no SUMMARY line */
+		asan_print(&a);
 }
 
 /* Runs a group of tests; prints those that did not pass (all in VERBOSE). */

@@ -27,6 +27,7 @@ TESTER=$(basename "$TESTER_DIR")
 cd "$TESTER_DIR/.." || exit 1
 TMP=$(mktemp -d "/tmp/$TESTER.XXXXXX") || exit 1
 export FAIRY_STATS=$TMP/stats   # each test binary appends "passed failed warned"
+export FAIRY_TESTER_DIR=$TESTER_DIR  # the test binaries tell the project's code from the tester's
 VG_LOG=$TESTER_DIR/valgrind.log # the full reports of the Valgrind runs that found something
 rm -f "$VG_LOG"
 FAILED=0 WARNED=0 FAILED_STEPS="" START=$(date +%s%N)
