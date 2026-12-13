@@ -29,7 +29,8 @@ TMP=$(mktemp -d "/tmp/$TESTER.XXXXXX") || exit 1
 export FAIRY_STATS=$TMP/stats   # each test binary appends "passed failed warned"
 export FAIRY_TESTER_DIR=$TESTER_DIR  # the test binaries tell the project's code from the tester's
 VG_LOG=$TESTER_DIR/valgrind.log # the full reports of the Valgrind runs that found something
-rm -f "$VG_LOG"
+export FAIRY_SANITIZER_LOG=$TESTER/sanitizer.log    # the full sanitizer reports (relative: shown as is)
+rm -f "$VG_LOG" "$FAIRY_SANITIZER_LOG"
 FAILED=0 WARNED=0 FAILED_STEPS="" START=$(date +%s%N)
 SEP=0                           # 1 once details were printed: a blank line before the next step
 declare -A PIDS
@@ -255,8 +256,8 @@ tests() {
 }
 
 # memcheck <title> <binary> [args...]: runs it under Valgrind, where VG_LEAKS
-# are the leak kinds that fail. The report is not printed (-v does): its issues
-# go to $TMP/$JOB.vg for vg_summary, the report itself to valgrind.log.
+# are the leak kinds that fail. The report is never printed, -v included: its
+# issues go to $TMP/$JOB.vg for vg_summary, the report itself to valgrind.log.
 memcheck() {
     local log=$TMP/vg.$BASHPID rc note="" mode=KO
     if ! command -v valgrind > /dev/null; then
@@ -281,16 +282,15 @@ memcheck() {
     fi
     [[ $rc -eq 1 && -n ${LENIENT:-} ]] && rc=2 mode=WARN
     echo "$((rc != 1)) $((rc == 1)) $((rc == 2))" >> "$FAIRY_STATS"
-    [[ $rc -eq 0 && $VERBOSE -eq 0 ]] && return 0
-    vg_clean < "$log" > "$TMP/$JOB.vgraw"
     echo "$1" > "$TMP/$JOB.vgt"
-    [[ $rc -ne 0 && -n $mode ]] && vg_records "$1" "$mode" < "$TMP/$JOB.vgraw" > "$TMP/$JOB.vg"
+    [[ $rc -eq 0 ]] && return 0
+    vg_clean < "$log" > "$TMP/$JOB.vgraw"
+    [[ -n $mode ]] && vg_records "$1" "$mode" < "$TMP/$JOB.vgraw" > "$TMP/$JOB.vg"
     # a crash Valgrind located shows in the summary, where it happened
     [[ $note == crashed* ]] && grep -q $'\tcrashed (' "$TMP/$JOB.vg" && note=""
-    if [[ -n $note || $VERBOSE -eq 1 ]]; then
+    if [[ -n $note ]]; then
         section "valgrind · $1"
-        [[ -n $note ]] && say "$note"
-        [[ $VERBOSE -eq 1 ]] && quote < "$TMP/$JOB.vgraw"
+        say "$note"
     fi
     return $rc
 }
@@ -398,19 +398,24 @@ vg_records() {
 
 # vg_summary <runs...>: one section for the Valgrind runs of a list. An issue
 # found by several runs or tests shows once, where it starts in the project's
-# code; the full reports go to valgrind.log. Returns 1 when nothing was found.
+# code; the full reports go to valgrind.log. -v shows every issue, and the
+# clean runs in one line. Returns 1 when it printed nothing.
 vg_summary() {
-    local name total=0 files=() out
+    local name total=0 files=() clean="" out
     for name in "$@"; do
-        [[ -f $TMP/$name.vg ]] || continue
+        [[ -f $TMP/$name.vgt ]] || continue
         total=$((total + 1))
-        [[ -s $TMP/$name.vg ]] || continue
+        if [[ ! -s $TMP/$name.vg ]]; then
+            clean+="${clean:+$'\034'}$(cat "$TMP/$name.vgt")"
+            continue
+        fi
         files+=("$TMP/$name.vg")
         { printf '═══ %s\n\n' "$(cat "$TMP/$name.vgt")"; cat "$TMP/$name.vgraw"; echo; } >> "$VG_LOG"
     done
-    [[ ${#files[@]} -eq 0 ]] && return 1
-    out=$(awk -F '\t' -v total="$total" -v nbad="${#files[@]}" -v logf="$TESTER/valgrind.log" \
-        -v red="$RED" -v yellow="$YELLOW" -v dim="$DIM" -v reset="$RESET" '
+    [[ ${#files[@]} -eq 0 && ( $VERBOSE -eq 0 || $total -eq 0 ) ]] && return 1
+    [[ ${#files[@]} -eq 0 ]] && files=(/dev/null)
+    out=$(awk -F '\t' -v total="$total" -v logf="$TESTER/valgrind.log" -v clean="$clean" -v verbose="$VERBOSE" \
+        -v green="$GREEN" -v red="$RED" -v yellow="$YELLOW" -v dim="$DIM" -v reset="$RESET" '
     function add(list, item,    i, n, a) {         # a list without duplicates
         if (item == "") return list
         n = split(list, a, SUBSEP)
@@ -470,10 +475,14 @@ vg_summary() {
                 order[j - 1] = b; order[j] = a
             }
         for (i = 1; i <= ng; i++) if (st[order[i]] == "KO") nko++; else nw++
+        nbad = total - (clean == "" ? 0 : split(clean, cl, SUBSEP))
         s = nko ? plural(nko, "issue") : ""
         if (nw) s = s (s != "" ? ", " : "") plural(nw, "warning")
-        print "valgrind · " s " in " nbad " of " plural(total, "run")
-        for (i = 1; i <= ng && i <= 5; i++) {
+        if (ng) print "valgrind · " s " in " nbad " of " plural(total, "run")
+        else print "valgrind · no issue in " plural(total, "run")
+        if (verbose && clean != "") printf "%s[OK]%s nothing found in %s\n", green, reset, runs(clean)
+        max = verbose ? ng : 5
+        for (i = 1; i <= ng && i <= max; i++) {
             k = order[i]
             printf "%s[KO]%s %s", st[k] == "KO" ? red : yellow, reset, what[k]
             if (leak[k]) {
@@ -490,8 +499,8 @@ vg_summary() {
             printf "       in %s\n", runs(rl[k])
             if (tl[k] != "") printf "       tests: %s\n", join(tl[k], 4)
         }
-        if (ng > 5) printf "     … %d more in the full reports\n", ng - 5
-        printf "     %sfull reports: %s%s\n", dim, logf, reset
+        if (ng > max) printf "     … %d more in the full reports (or with -v)\n", ng - max
+        if (ng) printf "     %sfull reports: %s%s\n", dim, logf, reset
     }' "${files[@]}" 2> /dev/null)
     if [[ $out != valgrind* ]]; then        # never hide a failure behind a broken summary
         section valgrind; say "issues found, see $TESTER/valgrind.log"; return 0

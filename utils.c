@@ -372,17 +372,40 @@ static void	asan_print(const t_asan *a) {
 		e = strchr(l, '\n');
 		printf("     %.*s\n", (int)(e - l), l);
 	}
+	if (getenv("FAIRY_SANITIZER_LOG"))
+		printf("       " DIM "full reports: %s" RESET "\n", getenv("FAIRY_SANITIZER_LOG"));
+}
+
+/* Appends a test's whole output to FAIRY_SANITIZER_LOG in a single write: the
+ * test binaries run in parallel, and append to the same file. */
+static void	save_report(const char *title, const char *name, const char *log) {
+	static char	buf[16384 + 1024];
+	const char	*path = getenv("FAIRY_SANITIZER_LOG");
+	FILE		*f;
+	int			n;
+
+	if (!path || !(f = fopen(path, "a")))
+		return ;
+	n = snprintf(buf, sizeof(buf), "═══ %s · %s\n\n%s\n", title, name, log);
+	if (n > (int)sizeof(buf) - 1)
+		n = sizeof(buf) - 1;
+	setvbuf(f, NULL, _IONBF, 0);
+	fwrite(buf, 1, n, f);
+	fclose(f);
 }
 
 /* Prints a test's output indented, without the "==pid==" prefixes and the
- * "=====" rulers; a sanitizer report summed up (asan_print), whole with -v. */
-static void	print_log(const char *log) {
+ * "=====" rulers; a sanitizer report summed up (asan_print), -v included: the
+ * whole report goes to FAIRY_SANITIZER_LOG. */
+static void	print_log(const char *title, const char *name, const char *log) {
 	t_asan		a;
 	int			in_asan = 0;
 	char		line[1024];
 	const char	*end;
 	const char	*p;
 
+	if (strstr(log, "ERROR: AddressSanitizer: "))
+		save_report(title, name, log);
 	for (; *log; log = *end ? end + 1 : end) {
 		end = strchr(log, '\n');
 		if (!end)
@@ -392,7 +415,7 @@ static void	print_log(const char *log) {
 			continue ;
 		if (p - log == 2 && isdigit(*p) && *(p += strspn(p, "0123456789")) == '=' && p[1] == '=')
 			log = p + 2 + (p[2] == ' ');
-		if (!VERBOSE && !in_asan && !strncmp(log, "ERROR: AddressSanitizer: ", 25)) {
+		if (!in_asan && !strncmp(log, "ERROR: AddressSanitizer: ", 25)) {
 			memset(&a, 0, sizeof(a));
 			in_asan = 1;
 		}
@@ -430,7 +453,7 @@ void	run_group(const char *title, const t_test *tests, size_t n) {
 		if (!shown++)
 			section(title);
 		printf("%s" RESET " %s\n", tags[res], tests[i].name);
-		print_log(log);
+		print_log(title, tests[i].name, log);
 	}
 }
 

@@ -64,7 +64,8 @@ The exit status is `0` when everything passed (warnings included), `1` otherwise
 Only what did not pass is listed, each time with its reason: the first line that differs (expected vs got), a crash signal or a timeout. Tests are built with `-g`: what follows points to your file and line.
 
 - An AddressSanitizer report comes in three lines: the error, the line of your code where it happens and its caller, and where the block was allocated or freed. A test that hits the same error as the one above says so in one line: one bug often fails many tests.
-- Valgrind's findings come summed up, once per issue however many runs, `BUFFER_SIZE` and tests hit it: what it is (a leak, an invalid read...), the line of your code where it starts, its callers there, and the runs and tests that showed it. The full reports are kept in `gnl-fairy/valgrind.log`; `-v` prints them, and the AddressSanitizer reports whole.
+- Valgrind's findings come summed up, once per issue however many runs, `BUFFER_SIZE` and tests hit it: what it is (a leak, an invalid read...), the line of your code where it starts, its callers there, and the runs and tests that showed it. At most five issues show, all of them with `-v`.
+- The full reports are kept in `gnl-fairy/sanitizer.log` and `gnl-fairy/valgrind.log`, never printed: `-v` adds the tests that passed, not thousands of lines.
 
 ## ⚖️ Failures and warnings
 
