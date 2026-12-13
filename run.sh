@@ -662,7 +662,7 @@ asan_tests() {
 # test_part <prefix> <list> <functional tests> <leak tests> <sources...>:
 # builds every test binary in parallel, then queues their runs
 test_part() {
-    local pfx=$1 list=$2 basics=$3 leaks=$4 tag=${1:0:1} srcs="${*:5}" t bs bin kind asan builds=() issues=()
+    local pfx=$1 list=$2 basics=$3 leaks=$4 tag=${1:0:1} srcs="${*:5}" t bs bin kind asan name builds=() issues=()
     step 🔨 "$(label "Test build")"
     await asan
     for t in $basics; do for bs in $BUFFER_SIZES; do builds+=("basic:$t:$bs"); done; done
@@ -690,7 +690,9 @@ test_part() {
         case $kind in
             basic) queue "$list" "r_$tag${t%.c}$bs" asan_tests "${t%.c}" "$bin" "$t" "$bs" "$srcs" ;;
             edge)  [[ -x $bin ]] && queue "$list" "r_${tag}edge$bs" lenient asan_tests "edge_tests" "$bin" "$t" "$bs" "$srcs" ;;
-            leak)  queue "$list" "r_$tag${t%.c}$bs" memcheck "${t%.c} · BUFFER_SIZE=$bs" "$bin" ;;
+            leak)  name=${t%.c}
+                   [[ -n $pfx && $t != *_bonus.c ]] && name+=" (bonus build)"
+                   queue "$list" "r_$tag${t%.c}$bs" memcheck "$name · BUFFER_SIZE=$bs" "$bin" ;;
         esac
     done
 }
