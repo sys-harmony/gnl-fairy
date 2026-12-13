@@ -285,7 +285,7 @@ static int	project_frame(const char *line, char *out, size_t size) {
 	char		*p;
 	size_t		n;
 
-	/* "#0 0x4cf155 in fn /path/f.c:27:12": the path, which may hold spaces, runs to the end */
+	/* the path may hold spaces: it runs to the end of the line */
 	if (!(p = strstr(line, " in ")) || sscanf(p + 4, "%255s", fn) != 1)
 		return 0;
 	p += 4 + strlen(fn);

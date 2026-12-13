@@ -303,12 +303,11 @@ vg_clean() {
         /^$/ {if (!blank++ && shown) print; next} {blank = 0; shown = 1; print}'
 }
 
-# vg_records <title> <mode>: reads a cleaned report, prints one tab-separated
-# line per issue: status, leak (1) or error (0), what, where it starts in the
-# project's code (its first frame there), the caller there, a detail, bytes,
-# blocks, the run's title, the test (the tester's function main called).
-# Mode KO keeps what fails, WARN the same as warnings (a lenient run), HELD
-# the memory held at exit that does not fail.
+# vg_records <title> <mode>: one tab-separated line per issue of a cleaned
+# report: status, leak (1) or error (0), what, its first frame in the project's
+# code, the caller there, a detail, bytes, blocks, run title, test (the tester
+# function main called). KO keeps the failures, WARN makes them warnings (a
+# lenient run), HELD keeps the memory held at exit.
 vg_records() {
     local k fails=""
     for k in ${VG_LEAKS//,/ }; do
@@ -455,7 +454,7 @@ vg_summary() {
         rl[k] = add(rl[k], $9); tl[k] = add(tl[k], $10)
     }
     END {
-        # A crash where an invalid access was just reported is the end of that error
+        # A crash at the site of an invalid access ends that error: one entry
         for (i = 1; i <= ng; i++) {
             k = order[i]
             if (what[k] !~ /^crashed \(/) continue
