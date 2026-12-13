@@ -27,6 +27,10 @@ TESTER=$(basename "$TESTER_DIR")
 cd "$TESTER_DIR/.." || exit 1
 TMP=$(mktemp -d "/tmp/$TESTER.XXXXXX") || exit 1
 export FAIRY_STATS=$TMP/stats   # each test binary appends "passed failed warned"
+export FAIRY_TESTER_DIR=$TESTER_DIR  # the test binaries tell the project's code from the tester's
+VG_LOG=$TESTER_DIR/valgrind.log # the full reports of the Valgrind runs that found something
+export FAIRY_SANITIZER_LOG=$TESTER/sanitizer.log    # the full sanitizer reports (relative: shown as is)
+rm -f "$VG_LOG" "$FAIRY_SANITIZER_LOG"
 FAILED=0 WARNED=0 FAILED_STEPS="" START=$(date +%s%N)
 SEP=0                           # 1 once details were printed: a blank line before the next step
 declare -A PIDS
@@ -105,12 +109,13 @@ trap 'exit 130' INT TERM
 
 # ---- background jobs ---------------------------------------------------------
 # job <name> <cmd...>: runs cmd in the background, at most JOBS at once. Its
-# output lands in $TMP/<name>.log, its exit status in $TMP/<name>.rc.
+# output lands in $TMP/<name>.log, its exit status in $TMP/<name>.rc; cmd
+# finds its name in JOB.
 job() {
     local name=$1
     shift
     while [[ $(jobs -rp | wc -l) -ge $JOBS ]]; do wait -n; done
-    { "$@" > "$TMP/$name.log" 2>&1; echo $? > "$TMP/$name.rc"; } &
+    { JOB=$name; "$@" > "$TMP/$name.log" 2>&1; echo $? > "$TMP/$name.rc"; } &
     PIDS[$name]=$!
 }
 await() { local n; for n in "$@"; do wait "${PIDS[$n]}" 2> /dev/null; done; }
@@ -251,38 +256,256 @@ tests() {
 }
 
 # memcheck <title> <binary> [args...]: runs it under Valgrind, where VG_LEAKS
-# are the leak kinds that fail. Prints the report if it found something.
+# are the leak kinds that fail. The report is never printed, -v included: its
+# issues go to $TMP/$JOB.vg for vg_summary, the report itself to valgrind.log.
 memcheck() {
-    local log=$TMP/vg.$BASHPID rc note=""
+    local log=$TMP/vg.$BASHPID rc note="" mode=KO
     if ! command -v valgrind > /dev/null; then
         echo "1 0 1" >> "$FAIRY_STATS"
         section "valgrind · $1"; say "valgrind not found: leaks NOT checked"
         return 2
     fi
+    : > "$TMP/$JOB.vg"
+    # --fullpath-after= (empty): full source paths, to tell the project's code from the tester's
     { timeout --foreground 30 valgrind --leak-check=full --show-leak-kinds=all \
         --errors-for-leak-kinds="$VG_LEAKS" --error-exitcode=42 --track-origins=yes \
-        --log-file="$log" "${@:2}" > /dev/null 2>&1; } 2> /dev/null     # a group: see tests()
+        --fullpath-after= --log-file="$log" "${@:2}" > /dev/null 2>&1; } 2> /dev/null   # a group: see tests()
     rc=$?
     if [[ $rc -ne 0 ]] && grep -q "very large text, data or bss" "$log"; then
-        rc=2 note="Valgrind cannot load it (huge static data): leaks NOT checked"
+        rc=2 mode="" note="Valgrind cannot load it (huge static data): leaks NOT checked"
     elif [[ $rc -eq 0 ]] && grep -qE "(still reachable|possibly lost): [1-9]" "$log"; then
-        rc=2 note="memory still held at exit: not a leak for Valgrind, worth freeing"
+        rc=2 mode=HELD
     elif [[ $rc -ne 0 && $rc -ne 42 ]]; then
         note=$(died $rc) rc=1
     elif [[ $rc -eq 42 ]]; then
         rc=1
     fi
-    [[ $rc -eq 1 && -n ${LENIENT:-} ]] && rc=2
+    [[ $rc -eq 1 && -n ${LENIENT:-} ]] && rc=2 mode=WARN
     echo "$((rc != 1)) $((rc == 1)) $((rc == 2))" >> "$FAIRY_STATS"
-    [[ $rc -eq 0 && $VERBOSE -eq 0 ]] && return 0
-    section "valgrind · $1"
-    [[ -n $note ]] && say "$note"
-    # The report without its banner, pid prefixes and hints
-    sed -E 's/^==[0-9]+== ?//' "$log" | awk '
+    echo "$1" > "$TMP/$JOB.vgt"
+    [[ $rc -eq 0 ]] && return 0
+    vg_clean < "$log" > "$TMP/$JOB.vgraw"
+    [[ -n $mode ]] && vg_records "$1" "$mode" < "$TMP/$JOB.vgraw" > "$TMP/$JOB.vg"
+    # a crash Valgrind located shows in the summary, where it happened
+    [[ $note == crashed* ]] && grep -q $'\tcrashed (' "$TMP/$JOB.vg" && note=""
+    if [[ -n $note ]]; then
+        section "valgrind · $1"
+        say "$note"
+    fi
+    return $rc
+}
+
+# vg_clean: a Valgrind report without its banner, pid prefixes and hints
+vg_clean() {
+    sed -E 's/^==[0-9]+== ?//' | awk '
         /^If you believe this happened/ {skip = 1} skip {skip = !/stack size used/; next}
         /^(Memcheck,|Copyright|Using Valgrind|Command:|Parent PID:)/ || /rerun with/ {next}
-        /^$/ {if (!blank++ && shown) print; next} {blank = 0; shown = 1; print}' | quote
-    return $rc
+        /^$/ {if (!blank++ && shown) print; next} {blank = 0; shown = 1; print}'
+}
+
+# vg_records <title> <mode>: one tab-separated line per issue of a cleaned
+# report: status, leak (1) or error (0), what, its first frame in the project's
+# code, the caller there, a detail, bytes, blocks, run title, test (the tester
+# function main called). KO keeps the failures, WARN makes them warnings (a
+# lenient run), HELD keeps the memory held at exit.
+vg_records() {
+    local k fails=""
+    for k in ${VG_LEAKS//,/ }; do
+        case $k in
+            all)       fails+="|definitely|indirectly|possibly|reachable" ;;
+            definite)  fails+="|definitely" ;;
+            indirect)  fails+="|indirectly" ;;
+            possible)  fails+="|possibly" ;;
+            reachable) fails+="|reachable" ;;
+        esac
+    done
+    awk -v title="$1" -v mode="$2" -v fails="(${fails#|})" -v tdir="$TESTER_DIR" -v pdir="$PWD" -v tmp="$TMP" '
+    # frame: "code" (the project, or its copy built with -g), "tester" or "lib";
+    # sets fn, and at, the frame as shown
+    function frame(line,    s, loc, file, i) {
+        s = line; sub(/^ +(at|by) 0x[0-9A-Fa-f]+: /, "", s)
+        fn = s; loc = ""
+        # "fn (/path/f.c:12)" or "fn (in /path/lib.so)": a path may hold spaces and parentheses
+        if ((i = index(s, " (/")) || (i = index(s, " (in /"))) { fn = substr(s, 1, i - 1); loc = substr(s, i + 2, length(s) - i - 2) }
+        at = fn
+        if (loc ~ /^in /) return index(substr(loc, 4), tmp "/") == 1 ? "code" : "lib"   # no debug info
+        if (loc !~ /:[0-9]+$/) return "lib"
+        file = loc; sub(/:[0-9]+$/, "", file)
+        if (index(file, tdir "/") == 1) return "tester"
+        if (index(file, pdir "/") == 1) loc = substr(loc, length(pdir) + 2)
+        else if (index(file, tmp "/") == 1) { loc = substr(loc, length(tmp) + 2); sub(/^[^\/]+\//, "", loc) }
+        else return "lib"
+        at = fn " (" loc ")"
+        return "code"
+    }
+    function reset() {
+        kind = what = site = sitefn = caller = prev = test = detail = innersite = first = bytes = blocks = ""
+        n = inner = 0
+    }
+    function flush(    fail, st) {
+        if (kind != "" && n > 0) {
+            fail = kind == "error" || what ~ fails
+            st = mode == "HELD" ? (fail ? "" : "WARN") : (!fail ? "" : mode == "WARN" ? "WARN" : "KO")
+            if (detail != "" && innersite != "")
+                detail = detail (detail ~ /(alloc|free)'"'"'d$/ ? " by " : detail ~ / at$/ ? " " : ", in ") innersite
+            if (what ~ /^Process terminating with default action of signal/) {
+                what = "crashed (" (match(what, /\(SIG[A-Z]+\)/) ? substr(what, RSTART + 1, RLENGTH - 2) : "signal") ")"
+                if (detail ~ /at address 0x0$/) detail = "on a NULL pointer"
+            }
+            if (st != "")
+                printf "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", st, kind == "leak", what,
+                    site != "" ? site : "=" first, caller, detail, bytes, blocks, title, test   # "=": not the project
+        }
+        reset()
+    }
+    BEGIN { reset() }
+    /^[0-9,]+ (\([^)]*\) )?bytes in [0-9,]+ blocks are .* in loss record/ {
+        flush(); kind = "leak"
+        bytes = $1; gsub(/,/, "", bytes)
+        match($0, /in [0-9,]+ blocks/); blocks = substr($0, RSTART + 3, RLENGTH - 10); gsub(/,/, "", blocks)
+        what = $0; sub(/.* blocks are /, "", what); sub(/ in loss record.*/, "", what)
+        next
+    }
+    /^ +(at|by) 0x/ {
+        if (kind == "") next
+        c = frame($0)
+        if (inner) { if (c == "code" && innersite == "") innersite = at; next }
+        n++
+        if (first == "" && c != "lib" && fn !~ /^__wrap_/) first = at
+        if (c == "code") {
+            prev = ""
+            if (site == "") { site = at; sitefn = fn }
+            else if (caller == "" && fn != sitefn) caller = at
+        } else if (c == "tester") {
+            if (fn == "main") { if (test == "") test = prev }
+            else if (fn !~ /^__wrap_/) prev = fn
+        }
+        next
+    }
+    /^ {1,2}[^ ]/ {                     # a detail: before the stack, or the start of a second one
+        if (kind == "") next
+        s = $0; sub(/^ +/, "", s); sub(/^Address 0x[0-9A-Fa-f]+ is /, "", s)
+        if (s ~ /^not stack.d, malloc.d or \(recently\) free.d/) s = "the address is not allocated memory (NULL, garbage, or freed long ago)"
+        if (n == 0) detail = s
+        else if (!inner) { inner = 1; if (detail == "") detail = s }
+        next
+    }
+    /^$/ { flush(); next }
+    /^[^ ]/ { flush(); kind = "error"; what = $0 }
+    END { flush() }'
+}
+
+# vg_summary <runs...>: one section for the Valgrind runs of a list. An issue
+# found by several runs or tests shows once, where it starts in the project's
+# code; the full reports go to valgrind.log. -v shows every issue, and the
+# clean runs in one line. Returns 1 when it printed nothing.
+vg_summary() {
+    local name total=0 files=() clean="" out
+    for name in "$@"; do
+        [[ -f $TMP/$name.vgt ]] || continue
+        total=$((total + 1))
+        if [[ ! -s $TMP/$name.vg ]]; then
+            clean+="${clean:+$'\034'}$(cat "$TMP/$name.vgt")"
+            continue
+        fi
+        files+=("$TMP/$name.vg")
+        { printf '═══ %s\n\n' "$(cat "$TMP/$name.vgt")"; cat "$TMP/$name.vgraw"; echo; } >> "$VG_LOG"
+    done
+    [[ ${#files[@]} -eq 0 && ( $VERBOSE -eq 0 || $total -eq 0 ) ]] && return 1
+    [[ ${#files[@]} -eq 0 ]] && files=(/dev/null)
+    out=$(awk -F '\t' -v total="$total" -v logf="$TESTER/valgrind.log" -v clean="$clean" -v verbose="$VERBOSE" \
+        -v green="$GREEN" -v red="$RED" -v yellow="$YELLOW" -v dim="$DIM" -v reset="$RESET" '
+    function add(list, item,    i, n, a) {         # a list without duplicates
+        if (item == "") return list
+        n = split(list, a, SUBSEP)
+        for (i = 1; i <= n; i++) if (a[i] == item) return list
+        return list == "" ? item : list SUBSEP item
+    }
+    function join(list, max,    i, n, a, s) {
+        n = split(list, a, SUBSEP)
+        for (i = 1; i <= n && i <= max; i++) s = s (i > 1 ? ", " : "") a[i]
+        return n > max ? s ", …" : s
+    }
+    function commas(x,    s, r) {
+        s = sprintf("%.0f", x)
+        while (length(s) > 3) { r = "," substr(s, length(s) - 2) r; s = substr(s, 1, length(s) - 3) }
+        return s r
+    }
+    function plural(x, word) { return commas(x) " " word (x == 1 ? "" : "s") }
+    # runs: "leak_tests · BUFFER_SIZE=1", "leak_tests · BUFFER_SIZE=42" read
+    # "leak_tests · BUFFER_SIZE=1, 42"
+    function runs(list,    i, n, a, k, key, heads, vals) {
+        n = split(list, a, SUBSEP)
+        for (i = 1; i <= n; i++) {
+            if (!match(a[i], / · [^ =]+=[^ ]+$/)) return join(list, 4)
+            k = substr(a[i], RSTART + 3); sub(/=.*/, "", k)
+            if (key != "" && k != key) return join(list, 4)
+            key = k
+            heads = add(heads, substr(a[i], 1, RSTART - 1))
+            vals = add(vals, substr(a[i], RSTART + length(k) + 4))
+        }
+        return join(heads, 4) " · " key "=" join(vals, 6)
+    }
+    function rank(k) { return (st[k] == "KO" ? 0 : 2) + leak[k] }
+    {
+        k = $1 SUBSEP $2 SUBSEP $3 SUBSEP $4
+        if (!(k in st)) { order[++ng] = k; st[k] = $1; leak[k] = $2; what[k] = $3; site[k] = $4; detail[k] = $6 }
+        callers[k] = add(callers[k], $5); bytes[k] += $7; blocks[k] += $8
+        rl[k] = add(rl[k], $9); tl[k] = add(tl[k], $10)
+    }
+    END {
+        # A crash at the site of an invalid access ends that error: one entry
+        for (i = 1; i <= ng; i++) {
+            k = order[i]
+            if (what[k] !~ /^crashed \(/) continue
+            for (j = 1; j <= ng; j++) {
+                a = order[j]
+                if (a != k && !leak[a] && st[a] == st[k] && site[a] == site[k] && what[a] !~ /^crashed \(|, then crashed/) {
+                    what[a] = what[a] ", then " what[k]; gone[k] = 1; break
+                }
+            }
+        }
+        for (i = 1; i <= ng; i++) if (!gone[order[i]]) order[++n2] = order[i]
+        ng = n2
+        for (i = 2; i <= ng; i++)       # errors first, then leaks, the biggest first; failures before warnings
+            for (j = i; j > 1; j--) {
+                a = order[j - 1]; b = order[j]
+                if (rank(a) < rank(b) || (rank(a) == rank(b) && bytes[a] >= bytes[b])) break
+                order[j - 1] = b; order[j] = a
+            }
+        for (i = 1; i <= ng; i++) if (st[order[i]] == "KO") nko++; else nw++
+        nbad = total - (clean == "" ? 0 : split(clean, cl, SUBSEP))
+        s = nko ? plural(nko, "issue") : ""
+        if (nw) s = s (s != "" ? ", " : "") plural(nw, "warning")
+        if (ng) print "valgrind · " s " in " nbad " of " plural(total, "run")
+        else print "valgrind · no issue in " plural(total, "run")
+        if (verbose && clean != "") printf "%s[OK]%s nothing found in %s\n", green, reset, runs(clean)
+        max = verbose ? ng : 5
+        for (i = 1; i <= ng && i <= max; i++) {
+            k = order[i]
+            printf "%s[KO]%s %s", st[k] == "KO" ? red : yellow, reset, what[k]
+            if (leak[k]) {
+                printf ": %s in %s", plural(bytes[k], "byte"), plural(blocks[k], "block")
+                if (st[k] == "WARN" && what[k] !~ /definitely|indirectly/) printf " (held at exit: not a leak for Valgrind, worth freeing)"
+                if (site[k] ~ /^=/) printf "\n     ↳ allocated by the tester (%s), for the project to free\n", substr(site[k], 2)
+                else printf "\n     ↳ allocated at %s\n", site[k]
+            } else if (site[k] ~ /^=/)
+                printf "\n     ↳ seen in the tester (%s), on memory your code handled\n", substr(site[k], 2)
+            else
+                printf "\n     ↳ at %s\n", site[k]
+            if (callers[k] != "") printf "       called from %s\n", join(callers[k], 3)
+            if (detail[k] != "") printf "       %s\n", detail[k]
+            printf "       in %s\n", runs(rl[k])
+            if (tl[k] != "") printf "       tests: %s\n", join(tl[k], 4)
+        }
+        if (ng > max) printf "     … %d more in the full reports (or with -v)\n", ng - max
+        if (ng) printf "     %sfull reports: %s%s\n", dim, logf, reset
+    }' "${files[@]}" 2> /dev/null)
+    if [[ $out != valgrind* ]]; then        # never hide a failure behind a broken summary
+        section valgrind; say "issues found, see $TESTER/valgrind.log"; return 0
+    fi
+    section "${out%%$'\n'*}"
+    printf '%s\n' "${out#*$'\n'}"
 }
 
 # lenient <cmd...>: runs tests or memcheck where a failure only warns
@@ -306,6 +529,7 @@ run_queue() {
         [[ -s $TMP/$name.log ]] && SEP=1
         cat "$TMP/$name.log"
     done
+    vg_summary "${runs[@]}" && SEP=1
 }
 
 # ═══════════════════════════════ end of core ══════════════════════════════════
@@ -446,7 +670,7 @@ asan_tests() {
 # test_part <prefix> <list> <functional tests> <leak tests> <sources...>:
 # builds every test binary in parallel, then queues their runs
 test_part() {
-    local pfx=$1 list=$2 basics=$3 leaks=$4 tag=${1:0:1} srcs="${*:5}" t bs bin kind asan builds=() issues=()
+    local pfx=$1 list=$2 basics=$3 leaks=$4 tag=${1:0:1} srcs="${*:5}" t bs bin kind asan name builds=() issues=()
     step 🔨 "$(label "Test build")"
     await asan
     for t in $basics; do for bs in $BUFFER_SIZES; do builds+=("basic:$t:$bs"); done; done
@@ -474,7 +698,9 @@ test_part() {
         case $kind in
             basic) queue "$list" "r_$tag${t%.c}$bs" asan_tests "${t%.c}" "$bin" "$t" "$bs" "$srcs" ;;
             edge)  [[ -x $bin ]] && queue "$list" "r_${tag}edge$bs" lenient asan_tests "edge_tests" "$bin" "$t" "$bs" "$srcs" ;;
-            leak)  queue "$list" "r_$tag${t%.c}$bs" memcheck "${t%.c} · BUFFER_SIZE=$bs" "$bin" ;;
+            leak)  name=${t%.c}
+                   [[ -n $pfx && $t != *_bonus.c ]] && name+=" (bonus build)"
+                   queue "$list" "r_$tag${t%.c}$bs" memcheck "$name · BUFFER_SIZE=$bs" "$bin" ;;
         esac
     done
 }
