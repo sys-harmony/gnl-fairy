@@ -189,24 +189,48 @@ check_norm() {
 }
 
 # check_readme [topic]: README.md as the subjects describe it. A missing one
-# fails; its shape only warns, as a pattern cannot read prose.
+# fails; its shape only warns, as a pattern cannot read prose. Any language
+# goes: a first line that is not the English sentence may be its translation,
+# so only its italics and its "42" are checked, and sections are counted.
 check_readme() {
-    local issues=() section
+    local issues=() section first text en=0 n
     step 📖 README
     if [[ ! -f README.md ]]; then
         fail; say "no README.md at the root of the repository"; return
     fi
-    head -n 1 README.md | grep -qE '^\s*(\*|_|<i>|<em>)This project has been created as part of the 42 curriculum by ' \
-        || issues+=("first line, in italics: *This project has been created as part of the 42 curriculum by <login>*")
-    head -n 1 README.md | grep -q '<login' && issues+=("first line: replace <login1>, <login2>... with your login")
+    first=$(head -n 1 README.md | sed $'s/^\xEF\xBB\xBF//; s/\r$//; s/^[[:space:]]*//; s/[[:space:]]*$//')
+    text=$(sed -E 's#^(\*+|_+|<(i|em)>)##; s#(\*+|_+|</(i|em)>)\.?$##' <<< "$first")
+    if grep -qi '^This project' <<< "$text"; then
+        en=1
+        grep -qE '^This project has been created as part of the 42 curriculum by [^[:space:]]' <<< "$text" \
+            || issues+=("first line: should read *This project has been created as part of the 42 curriculum by <login>*")
+    elif [[ $text != *42* || $text == '#'* || $text == '<'* || ${#text} -lt 25 ]]; then
+        issues+=("first line, in italics: *This project has been created as part of the 42 curriculum by <login>*, or its translation")
+        first=
+    fi
+    # *x*, ***x***, _x_, ___x___, <i>x</i> or <em>x</em>, but not **bold**
+    [[ -n $first ]] && ! grep -qE '^(\*[^*](.*[^*])?\*|\*\*\*.+\*\*\*|_[^_](.*[^_])?_|___.+___|<(i|em)>.*</(i|em)>)\.?$' <<< "$first" \
+        && issues+=("first line: not in italics, write it *like this*")
+    [[ $first == *'<login'* ]] && issues+=("first line: replace <login1>, <login2>... with your login")
+    grep -qiE '^\s*(#+|[*_]{1,2}).*Resources' README.md && en=1
+    # English headings are named; others are counted, outside code blocks
+    n=$(awk '/^[ \t]*(```|~~~)/ {f = !f; next}
+        !f && (/^ {0,3}#{1,6}[ \t]+[^ \t]/ || /^[ \t]*<h[1-6][ >]/ || /^[ \t]*\*\*[^*].*\*\*[ \t\r]*$/) {n++}
+        END {print n + 0}' README.md)
     for section in Description Instructions Res+ources; do
-        grep -qiE "^\s*(#+|[*_]{1,2}).*$section" README.md || issues+=("no \"${section/s+/s}\" section")
+        grep -qiE "^\s*(#+|[*_]{1,2}).*$section" README.md && continue
+        if [[ $en -eq 1 ]]; then
+            issues+=("no \"${section/s+/s}\" section")
+        elif [[ $n -lt 3 ]]; then
+            issues+=("only $n heading(s): Description, Instructions and Resources sections are expected, in any language"); break
+        fi
     done
-    # AI and IA only in capitals: with -i, the French "j'ai" would count
-    grep -qE '\b(AI|IA|LLMs?|GPT)\b' README.md \
+    # AI and IA only in capitals, as with -i the French "j'ai" would count;
+    # ASCII bounds, as \b sees no edge between "AI" and a Japanese letter
+    grep -qE '(^|[^A-Za-z])(AI|IA|KI|LLMs?|GPT)([^A-Za-z]|$)|ИИ' README.md \
         || grep -qiE 'artificial intelligence|intelligence artificielle|chatgpt|openai|claude|anthropic|copilot|gemini|mistral|deepseek|perplexity' README.md \
         || issues+=("Resources: say how AI was used, for which tasks and parts")
-    [[ -n ${1:-} ]] && ! grep -qi "$1" README.md && issues+=("no explanation of the $1")
+    [[ $en -eq 1 && -n ${1:-} ]] && ! grep -qi "$1" README.md && issues+=("no explanation of the $1")
     if [[ ${#issues[@]} -eq 0 ]]; then
         ok
     else

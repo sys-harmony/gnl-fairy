@@ -104,7 +104,7 @@ Warnings, for get_next_line:
 |---|---|
 | 🔖 Version | Bonus when `get_next_line_bonus.c` exists |
 | 📂 Files | the subject's files at the root, and no other `.c` or `.h` among the graded ones (a local, untracked `main.c` is fine; outside git, a `.c` with an active `main()` that is not one of the subject's files is left out); project files not committed, or deleted but still committed (warning) |
-| 📖 README | there (failure), with the italic first line, *Description*, *Instructions*, *Resources*, how AI was used and the algorithm (warnings) |
+| 📖 README | there (failure), with the italic first line, *Description*, *Instructions*, *Resources*, how AI was used and the algorithm (warnings), in any language: a translation is checked for its italics, its "42", its headings and its mention of AI |
 | 📝 Norm | `norminette` on the graded files |
 | 📋 Prototype | the compiler checks the header against `char *get_next_line(int fd)` |
 | 🧱 Compilation | `-Wall -Wextra -Werror`, without `-D BUFFER_SIZE` (a default must exist) and with each tested size |
