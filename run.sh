@@ -188,53 +188,62 @@ check_norm() {
     fi
 }
 
-# check_readme [topic]: README.md as the subjects describe it. A missing one
-# fails; its shape only warns, as a pattern cannot read prose. Any language
-# goes: a first line that is not the English sentence may be its translation,
-# so only its italics and its "42" are checked, and sections are counted.
+# check_readme: README.md as the subjects describe it. A missing one fails;
+# its shape only warns, and only on what a pattern can tell for sure, so a
+# README in any language passes: a first line that is not the English
+# sentence may be its translation, of which only the italics and the "42"
+# are checked, and sections not named in English are counted.
 check_readme() {
-    local issues=() section first text en=0 n
+    local issues=() readme=README.md top first text italic=0 n missing=() s
     step 📖 README
-    if [[ ! -f README.md ]]; then
-        fail; say "no README.md at the root of the repository"; return
+    # the root of the git repository may be above the project
+    if [[ ! -f $readme ]] && top=$(git rev-parse --show-toplevel 2>/dev/null) && [[ -f $top/README.md ]]; then
+        readme=$top/README.md
     fi
-    first=$(head -n 1 README.md | sed $'s/^\xEF\xBB\xBF//; s/\r$//; s/^[[:space:]]*//; s/[[:space:]]*$//')
-    text=$(sed -E 's#^(\*+|_+|<(i|em)>)##; s#(\*+|_+|</(i|em)>)\.?$##' <<< "$first")
+    if [[ ! -f $readme ]]; then
+        fail
+        s=$(ls -d [Rr][Ee][Aa][Dd][Mm][Ee].[Mm][Dd] 2>/dev/null | head -n 1)
+        if [[ -n $s ]]; then say "$s found, but the subject asks for README.md"; else say "no README.md at the root of the repository"; fi
+        return
+    fi
+    # the first line with text, without a quote mark, a line break or HTML
+    # wrappers: none of them changes how it shows
+    first=$(sed $'1s/^\xEF\xBB\xBF//; s/\r$//' "$readme" | grep -m 1 '[^[:space:]]' \
+        | sed -E 's/^[[:space:]]*(>[[:space:]]*)?//; s#[[:space:]]*(<br */?>|\\)?[[:space:]]*$##I
+            :a; s#^<(p|div|span|sub|sup|center)( [^>]*)?>[[:space:]]*##I; s#[[:space:]]*</(p|div|span|sub|sup|center)>$##I; ta')
+    # *x*, ***x***, **_x_**, _x_, ___x___, <i>x</i> or <em>x</em>, but not **bold**
+    grep -qiE '^(\*[^*](.*[^*])?\*|\*\*\*.+\*\*\*|\*\*_.+_\*\*|_[^_](.*[^_])?_|___.+___|__\*.+\*__|<(i|em)>.*</(i|em)>)\.?$' <<< "$first" && italic=1
+    text=$(sed -E 's#^(\*+|_+|<(i|em)>)+##I; s#(\*+|_+|</(i|em)>)+\.?$##I; s/[[:space:]]+/ /g' <<< "$first")
     if grep -qi '^This project' <<< "$text"; then
-        en=1
-        grep -qE '^This project has been created as part of the 42 curriculum by [^[:space:]]' <<< "$text" \
+        grep -qiE "^This project has been created as part of (the )?42[^ ]*( [^ ]+)? curriculum by [^ ]" <<< "$text" \
             || issues+=("first line: should read *This project has been created as part of the 42 curriculum by <login>*")
-    elif [[ $text != *42* || $text == '#'* || $text == '<'* || ${#text} -lt 25 ]]; then
+    elif [[ $text != *42* || $first == '#'* ]] || [[ $italic -eq 0 && ${#text} -lt 25 ]]; then
         issues+=("first line, in italics: *This project has been created as part of the 42 curriculum by <login>*, or its translation")
-        first=
+        italic=1
     fi
-    # *x*, ***x***, _x_, ___x___, <i>x</i> or <em>x</em>, but not **bold**
-    [[ -n $first ]] && ! grep -qE '^(\*[^*](.*[^*])?\*|\*\*\*.+\*\*\*|_[^_](.*[^_])?_|___.+___|<(i|em)>.*</(i|em)>)\.?$' <<< "$first" \
-        && issues+=("first line: not in italics, write it *like this*")
+    [[ $italic -eq 0 ]] && issues+=("first line: not in italics, write it *like this*")
     [[ $first == *'<login'* ]] && issues+=("first line: replace <login1>, <login2>... with your login")
-    grep -qiE '^\s*(#+|[*_]{1,2}).*Resources' README.md && en=1
-    # English headings are named; others are counted, outside code blocks
-    n=$(awk '/^[ \t]*(```|~~~)/ {f = !f; next}
-        !f && (/^ {0,3}#{1,6}[ \t]+[^ \t]/ || /^[ \t]*<h[1-6][ >]/ || /^[ \t]*\*\*[^*].*\*\*[ \t\r]*$/) {n++}
-        END {print n + 0}' README.md)
-    for section in Description Instructions Res+ources; do
-        grep -qiE "^\s*(#+|[*_]{1,2}).*$section" README.md && continue
-        if [[ $en -eq 1 ]]; then
-            issues+=("no \"${section/s+/s}\" section")
-        elif [[ $n -lt 3 ]]; then
-            issues+=("only $n heading(s): Description, Instructions and Resources sections are expected, in any language"); break
-        fi
+    for s in Description Instructions Res+ources; do
+        grep -qiE "^\s*(#+|[*_]{1,2}|<h[1-6][^>]*>).*$s" "$readme" || missing+=("${s/s+/s}")
     done
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        # headings in #, HTML, bold or underlined, outside code blocks
+        n=$(awk '{sub(/\r$/, "")} /^[ \t]*(```|~~~)/ {f = !f; prev = ""; next} f {next}
+            /^ ? ? ?#+[ \t]+[^ \t]/ || /^[ \t]*<[hH][1-6][ >]/ || /^[ \t]*(\*\*|__)[^*_].*(\*\*|__)[ \t]*:?[ \t]*$/ {n++}
+            /^ ? ? ?(=+|-+)[ \t]*$/ && prev ~ /[^ \t]/ && prev !~ /^[ \t]*([-*+>]|[0-9]+\.)/ {n++}
+            {prev = $0} END {print n + 0}' "$readme")
+        printf -v s '%s, ' "${missing[@]}"
+        [[ $n -lt 3 ]] && issues+=("no ${s%, } section, nor three sections in another language")
+    fi
     # AI and IA only in capitals, as with -i the French "j'ai" would count;
     # ASCII bounds, as \b sees no edge between "AI" and a Japanese letter
-    grep -qE '(^|[^A-Za-z])(AI|IA|KI|LLMs?|GPT)([^A-Za-z]|$)|ИИ' README.md \
-        || grep -qiE 'artificial intelligence|intelligence artificielle|chatgpt|openai|claude|anthropic|copilot|gemini|mistral|deepseek|perplexity' README.md \
+    grep -qE '(^|[^A-Za-z])(AI|A\.I\.|IA|KI|LLMs?|GPT)([^A-Za-z]|$)' "$readme" \
+        || grep -qiE 'artificial intelligence|intelligence artificielle|inteligencia artificial|inteligência artificial|intelligenza artificiale|künstliche intelligenz|kunstmatige intelligentie|sztuczn|yapay zek|искусствен|нейросет|ИИ|人工智能|人工知能|인공지능|الذكاء الاصطناعي|ปัญญาประดิษฐ์|chatgpt|openai|claude|anthropic|copilot|gemini|mistral|deepseek|perplexity' "$readme" \
         || issues+=("Resources: say how AI was used, for which tasks and parts")
-    [[ $en -eq 1 && -n ${1:-} ]] && ! grep -qi "$1" README.md && issues+=("no explanation of the $1")
     if [[ ${#issues[@]} -eq 0 ]]; then
         ok
     else
-        warn; for section in "${issues[@]}"; do say "$section"; done
+        warn; for s in "${issues[@]}"; do say "$s"; done
     fi
 }
 
@@ -591,7 +600,7 @@ for f in $(sources); do [[ " $EXPECTED " == *" $f "* ]] || issues+=("not in the 
 if [[ ${#issues[@]} -gt 0 ]]; then verdict "${issues[@]}"; elif ! report_untracked $EXPECTED README.md; then ok; fi
 for f in $MANDATORY; do [[ -f $f ]] || exit 1; done
 
-check_readme "algorithm"
+check_readme
 check_norm
 
 # label <step>: the step's label in the current part ("Bonus prototype")
