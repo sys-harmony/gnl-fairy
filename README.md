@@ -26,9 +26,12 @@ Clone it inside your get_next_line repository, then run it:
 git clone https://github.com/sys-harmony/gnl-fairy.git
 ./gnl-fairy/run.sh          # failing tests only
 ./gnl-fairy/run.sh -v       # every test, for every BUFFER_SIZE
+./gnl-fairy/run.sh --log    # failing tests here, every test in gnl-fairy/trace.log
 ```
 
 The exit status is `0` when everything passed (warnings included), `1` otherwise, so it fits in a script or a CI. Colors show on a terminal only, and never with `NO_COLOR` set: redirected to a file, the output is plain text.
+
+`--log` writes a trace to `gnl-fairy/trace.log`, or elsewhere with `--log=FILE`: what `-v` shows, without colors, under the date, the commits of the tester and of your project, the system, and the versions of `cc`, `valgrind` and `norminette`. One file to keep from a CI run or to show in an evaluation.
 
 ## 📊 Output
 

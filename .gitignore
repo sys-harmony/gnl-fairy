@@ -1,2 +1,3 @@
 valgrind.log
 sanitizer.log
+trace.log

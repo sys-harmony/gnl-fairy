@@ -1,6 +1,6 @@
 #!/bin/bash
 # gnl-fairy: a tester for 42's get_next_line (subject v14.3).
-# Clone it inside your get_next_line repository, then: ./run.sh [-v|--verbose]
+# Clone it inside your get_next_line repository, then: ./run.sh [-v|--verbose] [--log[=FILE]]
 
 # ═════════════════════════════════ fairy core ═════════════════════════════════
 # Identical in libft-fairy, printf-fairy and gnl-fairy: display, steps, the
@@ -15,21 +15,30 @@ if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
 else
     RED="" GREEN="" YELLOW="" PINK="" BOLD="" DIM="" RESET=""
 fi
+COLOR_CODE=$'\e\\[[0-9;]*m'
 WIDTH=46                       # banner width; every status word ends there
 JOBS=$(nproc 2> /dev/null || echo 4)
-VERBOSE=0
+TESTER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+TESTER=$(basename "$TESTER_DIR")
+VERBOSE=0 TRACE="" ARGS="$*"
 
+usage() { echo "usage: $0 [-v|--verbose] [--log[=FILE]]"; }
 for arg in "$@"; do
     case $arg in
         -v|--verbose) VERBOSE=1 ;;
-        -h|--help)    echo "usage: $0 [-v|--verbose]"; exit 0 ;;
-        *)            echo "usage: $0 [-v|--verbose]" >&2; exit 2 ;;
+        --log)        TRACE=$TESTER_DIR/trace.log ;;
+        --log=?*)     TRACE=${arg#--log=}; [[ $TRACE == /* ]] || TRACE=$PWD/$TRACE ;;
+        -h|--help)    usage; exit 0 ;;
+        *)            usage >&2; exit 2 ;;
     esac
 done
 
-TESTER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-TESTER=$(basename "$TESTER_DIR")
 cd "$TESTER_DIR/.." || exit 1
+# The trace of --log: what the run shows, with every test as -v shows them
+if [[ -n $TRACE ]] && ! { : > "$TRACE"; } 2> /dev/null; then
+    echo "$0: cannot write $TRACE" >&2; exit 2
+fi
+[[ -z $TRACE ]] || exec 3> "$TRACE"
 TMP=$(mktemp -d "/tmp/$TESTER.XXXXXX") || exit 1
 export FAIRY_STATS=$TMP/stats   # each test binary appends "passed failed warned", a Valgrind run "... vg"
 export FAIRY_TESTER_DIR=$TESTER_DIR  # the test binaries tell the project's code from the tester's
@@ -37,47 +46,104 @@ VG_LOG=$TESTER_DIR/valgrind.log # the full reports of the Valgrind runs that fou
 export FAIRY_SANITIZER_LOG=$TESTER/sanitizer.log    # the full sanitizer reports (relative: shown as is)
 rm -f "$VG_LOG" "$FAIRY_SANITIZER_LOG"
 FAILED=0 WARNED=0 FAILED_STEPS="" START=$(date +%s%N)
-SEP=0                           # 1 once details were printed: a blank line before the next step
+SEP=0                           # details printed, a blank line before the next step: 1 terminal, 2 trace
 declare -A PIDS
 
 # ---- display -----------------------------------------------------------------
+# out <printf args>: prints to the terminal and to the trace, which never has
+# colors. TO=term or TO=trace, set for one call, prints to that one only.
+out() {
+    local s
+    printf -v s "$@"
+    if [[ ${TO:-} != trace ]]; then [[ -n $RESET ]] || uncolor s; printf '%s' "$s"; fi
+    if [[ -n $TRACE && ${TO:-} != term ]]; then uncolor s; printf '%s' "$s" >&3; fi
+}
+# uncolor <var>: removes the color codes from the variable named (the test
+# binaries and norminette always print them)
+uncolor() { local -n v_=$1; while [[ $v_ =~ $COLOR_CODE ]]; do v_=${v_//"${BASH_REMATCH[0]}"/}; done; }
+
 # box <color> <text> [emoji]: a WIDTH-wide double-line box, text centered
 box() {
     local text=$2 w=${#2} bar l
     [[ -n ${3:-} ]] && text+=" $3" w=$((w + 3))
     printf -v bar '%*s' $((WIDTH - 2)) ''
     l=$(( (WIDTH - 2 - w) / 2 ))
-    printf '%s╔%s╗\n║%*s%s%*s║\n╚%s╝%s\n' "$1" "${bar// /═}" $l '' "$text" \
+    out '%s╔%s╗\n║%*s%s%*s║\n╚%s╝%s\n' "$1" "${bar// /═}" $l '' "$text" \
         $((WIDTH - 2 - w - l)) '' "${bar// /═}" "$RESET"
 }
 
 # step <emoji> <label> opens a step line, after a blank one if the previous step
 # printed details (SEP); ok, fail, warn or note closes it with a dot leader and
 # a status word ending in column WIDTH. Details go below.
-step() { [[ $SEP -eq 1 ]] && { echo; SEP=0; }; STEP=$2 STEP_COL=$((${#2} + 4)); printf '%s %s ' "$1" "$2"; }
+step() {
+    (( SEP & 1 )) && TO=term out '\n'
+    (( SEP & 2 )) && TO=trace out '\n'
+    SEP=0 STEP=$2 STEP_COL=$((${#2} + 4))
+    out '%s %s ' "$1" "$2"
+}
 status() {
     local dots
     printf -v dots '%*s' $((WIDTH - STEP_COL - ${#2} - 1)) ''
-    printf '%s%s%s %s%s%s\n' "$DIM" "${dots// /.}" "$RESET" "$1" "$2" "$RESET"
+    out '%s%s%s %s%s%s\n' "$DIM" "${dots// /.}" "$RESET" "$1" "$2" "$RESET"
 }
 ok()   { status "$GREEN" Done; }
-fail() { FAILED=1 SEP=1 FAILED_STEPS+="${FAILED_STEPS:+, }$STEP"; status "$RED" Failed; }
-warn() { WARNED=1 SEP=1; status "$YELLOW" Warning; }
+fail() { FAILED=1 SEP=3 FAILED_STEPS+="${FAILED_STEPS:+, }$STEP"; status "$RED" Failed; }
+warn() { WARNED=1 SEP=3; status "$YELLOW" Warning; }
 note() { status "$BOLD" "$1"; }
 # verdict <issues...>: fails with one line per issue, or succeeds
 verdict() { if [[ $# -eq 0 ]]; then ok; else fail; for i in "$@"; do say "$i"; done; fi; }
 
-say()   { printf '   ↳ %s\n' "$*"; }          # one detail line under a step
-quote() { plain | sed 's/^/     /'; }          # indents what it reads
-# plain: what it reads, without color codes when colors are off: the test
-# binaries and norminette always print them
-plain() { if [[ -n $RESET ]]; then cat; else sed 's/\x1b\[[0-9;]*m//g'; fi; }
+say() { out '   ↳ %s\n' "$*"; }              # one detail line under a step
+quote() {                                   # indents what it reads
+    local s
+    s=$(sed 's/^/     /')
+    [[ -z $s ]] || out '%s\n' "$s"
+}
 
 # section <title>: the header of a block of results, as test binaries print it
 section() {
     local line n=$((WIDTH - ${#1} - 4))
     printf -v line '%*s' $((n > 3 ? n : 3)) ''
-    printf '\n%s──%s %s%s%s %s%s%s\n' "$DIM" "$RESET" "$BOLD" "$1" "$RESET" "$DIM" "${line// /─}" "$RESET"
+    out '\n%s──%s %s%s%s %s%s%s\n' "$DIM" "$RESET" "$BOLD" "$1" "$RESET" "$DIM" "${line// /─}" "$RESET"
+}
+
+# banner <name> [<key> <value>]...: the title box. The trace opens with what
+# tells the run apart: date, versions, and the pairs given (BUFFER_SIZE...).
+banner() {
+    local name=$1
+    shift
+    if [[ -n $TRACE ]]; then
+        TO=trace out '%s trace · %s\n\n' "$TESTER" "$(date '+%Y-%m-%d %H:%M:%S %z')"
+        TO=trace out '%-12s %s\n' command "$TESTER/run.sh${ARGS:+ $ARGS}" tester "$(version "$TESTER_DIR")" \
+            project "$(version .)" system "$(uname -srm), $JOBS cores" tools "$(tools)" "$@"
+    fi
+    out '\n'; box "$PINK" "$name" 🧚; out '\n'
+}
+
+# version <dir>: the commit of the git repository at dir, and its date
+version() {
+    local top id
+    if ! top=$(git -C "$1" rev-parse --show-toplevel 2> /dev/null); then
+        echo "not a git repository"; return
+    fi
+    # a tester copied into the project, not cloned, has no commit of its own
+    [[ $1 != "$TESTER_DIR" || $top == "$TESTER_DIR" ]] || { echo "unknown, not a git clone"; return; }
+    id=$(git -C "$1" describe --tags --always 2> /dev/null) || { echo "no commit yet"; return; }
+    id+=" ($(git -C "$1" log -1 --format=%cs))"
+    git -C "$1" diff --quiet HEAD -- . 2> /dev/null || id+=", uncommitted changes"
+    echo "$id"
+}
+
+# tools: the versions of the compiler, valgrind and norminette
+tools() {
+    local t v list=""
+    for t in cc valgrind norminette; do
+        v=$($t --version 2> /dev/null | head -n 1)
+        case $t:$v in cc:*clang*) t="cc (clang)" ;; cc:?*) t="cc (gcc)" ;; esac
+        v=$(grep -oE '[0-9]+(\.[0-9]+)+' <<< "$v" | head -n 1)
+        list+="${list:+ · }$t ${v:-not found}"
+    done
+    echo "$list"
 }
 
 # ---- end of run: cleanup and verdict -----------------------------------------
@@ -89,7 +155,8 @@ finish() {
     for pid in $(pgrep -P $$ 2> /dev/null); do kill_tree "$pid"; done
     if [[ $rc -eq 130 ]]; then
         clean_project; rm -rf "$TMP"
-        printf '\n%sInterrupted: no verdict.%s\n\n' "$YELLOW" "$RESET"
+        out '\n%sInterrupted: no verdict.%s\n\n' "$YELLOW" "$RESET"
+        trace_path
         return
     fi
     step 🧹 Cleanup; clean_project; ok
@@ -98,35 +165,38 @@ finish() {
     rm -rf "$TMP"
     secs=$(( ($(date +%s%N) - START) / 10000000 ))
     printf -v secs '%d.%02ds' $((secs / 100)) $((secs % 100))
-    echo
+    out '\n'
     if [[ $FAILED -eq 0 ]]; then
         counts="$total tests"
         [[ $runs -gt 0 ]] && counts+=" and $runs Valgrind run$( ((runs > 1)) && echo s)"
         box "$GREEN" "OH MY, YOU PASSED!"
-        printf '\n%s✔ %s passed in %s%s\n' "$GREEN" "$counts" "$secs" "$RESET"
+        out '\n%s✔ %s passed in %s%s\n' "$GREEN" "$counts" "$secs" "$RESET"
     else
         [[ $ko -gt 0 ]] && counts="$ko/$total tests"
         [[ $bad -gt 0 ]] && counts+="${counts:+ and }$bad/$runs Valgrind run$( ((runs > 1)) && echo s)"
         box "$RED" "OH NO... YOU FAILED!"
-        printf '\n%s✘ %s%s · %s%s\n' "$RED" "$FAILED_STEPS" "${counts:+ · $counts failed}" "$secs" "$RESET"
+        out '\n%s✘ %s%s · %s%s\n' "$RED" "$FAILED_STEPS" "${counts:+ · $counts failed}" "$secs" "$RESET"
     fi
     # Under the green or red line, a step that warned or a test run that reported
     # a warning (a failed run lists them too: the tests count them apart)
-    [[ $WARNED -eq 1 || $warned -gt 0 ]] && printf '%s⚠ warnings above: not failures, worth a look%s\n' "$YELLOW" "$RESET"
-    echo
+    [[ $WARNED -eq 1 || $warned -gt 0 ]] && out '%s⚠ warnings above: not failures, worth a look%s\n' "$YELLOW" "$RESET"
+    out '\n'
+    trace_path
 }
+# trace_path: where the trace is, last on the terminal
+trace_path() { [[ -z $TRACE ]] || TO=term out '%sfull trace: %s%s\n\n' "$DIM" "${TRACE#"$PWD"/}" "$RESET"; }
 trap finish EXIT
 trap 'exit 130' INT TERM
 
 # ---- background jobs ---------------------------------------------------------
 # job <name> <cmd...>: runs cmd in the background, at most JOBS at once. Its
 # output lands in $TMP/<name>.log, its exit status in $TMP/<name>.rc; cmd
-# finds its name in JOB.
+# finds its name in JOB. run_queue shows the output, to the trace too.
 job() {
     local name=$1
     shift
     while [[ $(jobs -rp | wc -l) -ge $JOBS ]]; do wait -n; done
-    { JOB=$name; "$@" > "$TMP/$name.log" 2>&1; echo $? > "$TMP/$name.rc"; } &
+    { JOB=$name TRACE=""; "$@" > "$TMP/$name.log" 2>&1 3>&-; echo $? > "$TMP/$name.rc"; } &
     PIDS[$name]=$!
 }
 await() { local n; for n in "$@"; do wait "${PIDS[$n]}" 2> /dev/null; done; }
@@ -441,10 +511,10 @@ vg_records() {
 
 # vg_summary <runs...>: one section for the Valgrind runs of a list. An issue
 # found by several runs or tests shows once, where it starts in the project's
-# code; the full reports go to valgrind.log. -v shows every issue, and the
-# clean runs in one line. Returns 1 when it printed nothing.
+# code; the full reports go to valgrind.log. -v and the trace show every
+# issue, and the clean runs in one line.
 vg_summary() {
-    local name total=0 files=() clean="" out
+    local name total=0 files=() clean=""
     for name in "$@"; do
         [[ -f $TMP/$name.vgt ]] || continue
         total=$((total + 1))
@@ -455,9 +525,15 @@ vg_summary() {
         files+=("$TMP/$name.vg")
         { printf '═══ %s\n\n' "$(cat "$TMP/$name.vgt")"; cat "$TMP/$name.vgraw"; echo; } >> "$VG_LOG"
     done
-    [[ ${#files[@]} -eq 0 && ( $VERBOSE -eq 0 || $total -eq 0 ) ]] && return 1
-    [[ ${#files[@]} -eq 0 ]] && files=(/dev/null)
-    out=$(awk -F '\t' -v total="$total" -v logf="$TESTER/valgrind.log" -v clean="$clean" -v verbose="$VERBOSE" \
+    [[ $total -eq 0 ]] && return
+    if [[ ${#files[@]} -gt 0 || $VERBOSE -eq 1 ]]; then TO=term vg_report "$VERBOSE"; SEP=$((SEP | 1)); fi
+    if [[ -n $TRACE ]]; then TO=trace vg_report 1; SEP=$((SEP | 2)); fi
+}
+
+# vg_report <verbose>: the section of vg_summary, from its total, files and clean
+vg_report() {
+    local report
+    report=$(awk -F '\t' -v total="$total" -v logf="$TESTER/valgrind.log" -v clean="$clean" -v verbose="$1" \
         -v green="$GREEN" -v red="$RED" -v yellow="$YELLOW" -v dim="$DIM" -v reset="$RESET" '
     function add(list, item,    i, n, a) {         # a list without duplicates
         if (item == "") return list
@@ -544,12 +620,12 @@ vg_summary() {
         }
         if (ng > max) printf "     … %d more in the full reports (or with -v)\n", ng - max
         if (ng) printf "     %sfull reports: %s%s\n", dim, logf, reset
-    }' "${files[@]}" 2> /dev/null)
-    if [[ $out != valgrind* ]]; then        # never hide a failure behind a broken summary
-        section valgrind; say "issues found, see $TESTER/valgrind.log"; return 0
+    }' "${files[@]:-/dev/null}" 2> /dev/null)
+    if [[ $report != valgrind* ]]; then     # never hide a failure behind a broken summary
+        section valgrind; say "issues found, see $TESTER/valgrind.log"; return
     fi
-    section "${out%%$'\n'*}"
-    printf '%s\n' "${out#*$'\n'}"
+    section "${report%%$'\n'*}"
+    [[ $report != *$'\n'* ]] || out '%s\n' "${report#*$'\n'}"
 }
 
 # lenient <cmd...>: runs tests or memcheck where a failure only warns
@@ -558,7 +634,7 @@ lenient() { LENIENT=1 "$@"; }
 
 # queue <list> <name> <cmd...>: starts a run in the background, in a named
 # list. run_queue <list> waits for the list, closes the step with the worst
-# status and prints the reports in order.
+# status and prints the reports in order, -v's view of them to the trace.
 queue() { local list=$1; shift; eval "Q_$list+=(\"\$1\")"; job "$@"; }
 run_queue() {
     local -n runs=Q_$1
@@ -569,12 +645,22 @@ run_queue() {
         if [[ $code -eq 2 ]]; then [[ $worst -eq 0 ]] && worst=2; elif [[ $code -ne 0 ]]; then worst=1; fi
     done
     case $worst in 0) ok ;; 2) warn ;; *) fail ;; esac
-    for name in "${runs[@]}"; do
-        [[ -s $TMP/$name.log ]] && SEP=1
-        plain < "$TMP/$name.log"
-    done
-    vg_summary "${runs[@]}" && SEP=1
+    for name in "${runs[@]}"; do show "$TMP/$name.log"; done
+    vg_summary "${runs[@]}"
 }
+
+# show <log>: a test run's output, in the view of the terminal and in that of
+# the trace. The test binaries print every test, and tag the lines -v shows
+# alone with \x01, those it does not show with \x02.
+show() {
+    local s
+    s=$(view "$VERBOSE" < "$1")
+    if [[ -n $s ]]; then TO=term out '%s\n' "$s"; SEP=$((SEP | 1)); fi
+    [[ -n $TRACE ]] || return 0
+    s=$(view 1 < "$1")
+    if [[ -n $s ]]; then TO=trace out '%s\n' "$s"; SEP=$((SEP | 2)); fi
+}
+view() { if [[ $1 -eq 1 ]]; then sed '/^\x02/d; s/^\x01//'; else sed '/^\x01/d; s/^\x02//'; fi; }
 
 # ═══════════════════════════════ end of core ══════════════════════════════════
 
@@ -586,7 +672,7 @@ MANDATORY="get_next_line.c get_next_line_utils.c get_next_line.h"
 BONUS_FILES="get_next_line_bonus.c get_next_line_utils_bonus.c get_next_line_bonus.h"
 KEEP="$MANDATORY $BONUS_FILES"      # no Makefile: these are the files, whatever they hold
 
-echo; box "$PINK" "GNL-FAIRY" 🧚; echo
+banner GNL-FAIRY BUFFER_SIZE "$BUFFER_SIZES, under Valgrind $VG_SIZES, outside the subject $EDGE_SIZES"
 norm_start
 
 # AddressSanitizer catches overflows in every functional test, when the
@@ -692,7 +778,7 @@ check_part() {
 
 # build <binary> <test file> <BUFFER_SIZE> <sources> [flags...]
 build() {
-    cc -g -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-result -DVERBOSE=$VERBOSE \
+    cc -g -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-result \
         -DBUFFER_SIZE="$3" "${@:5}" -I. "$TESTER/$2" "$TESTER/utils.c" $4 \
         -Wl,--wrap=malloc,--wrap=read -o "$1"
 }
