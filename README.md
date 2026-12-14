@@ -19,6 +19,8 @@ A tester for 42's **get_next_line** (subject v14.3). Every scenario at `BUFFER_S
 
 Part of a trio with [libft-fairy](https://github.com/sys-harmony/libft-fairy) and [printf-fairy](https://github.com/sys-harmony/printf-fairy): same display, same verdicts, same engine.
 
+**Under the hood:** a Bash driver checks the subject's rules while the test binaries build in parallel, then runs them on every core. Each test forks into its own process with a timeout, `-Wl,--wrap` makes `malloc` and `read` fail on demand, and AddressSanitizer and Valgrind reports come down to the faulty line of your code. One engine for the three testers, itself tested on every push against a reference project and known bugs.
+
 ## 🚀 Usage
 
 Clone it inside your get_next_line repository, then run it:
@@ -136,6 +138,7 @@ Warnings, for get_next_line:
 - Every test runs in its own process with a timeout: a crash or an infinite loop fails that test only, and the remaining timeouts shrink to 1 second.
 - `-Wl,--wrap=malloc,--wrap=read` lets the tests make a `malloc` fail, make `read` fail on one fd or deliver a few bytes at a time, and watch what `read` is asked.
 - Expected lines come from the content itself (`gnl_expected_next`): a scenario is one line in a table.
+- The test binaries print every test and tag the lines only `-v` shows: one run gives the terminal its view, and the trace of `--log` the full one.
 
 ## ✅ Self-test
 
