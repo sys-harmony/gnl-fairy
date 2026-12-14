@@ -619,15 +619,17 @@ vg_report() {
     function plural(x, word) { return commas(x) " " word (x == 1 ? "" : "s") }
     # runs: "leak_tests · BUFFER_SIZE=1", "leak_tests · BUFFER_SIZE=42" read
     # "leak_tests · BUFFER_SIZE=1, 42"
-    function runs(list,    i, n, a, k, key, heads, vals) {
+    function runs(list,    i, n, a, k, v, key, heads, vals) {
         n = split(list, a, SUBSEP)
         for (i = 1; i <= n; i++) {
             if (!match(a[i], / · [^ =]+=[^ ]+$/)) return join(list, 4)
-            k = substr(a[i], RSTART + 3); sub(/=.*/, "", k)
+            # cut with sub(), not offsets: " · " is 3 characters to gawk, 4 bytes to mawk
+            k = substr(a[i], RSTART); sub(/^ · /, "", k)
+            v = k; sub(/^[^=]*=/, "", v); sub(/=.*/, "", k)
             if (key != "" && k != key) return join(list, 4)
             key = k
             heads = add(heads, substr(a[i], 1, RSTART - 1))
-            vals = add(vals, substr(a[i], RSTART + length(k) + 4))
+            vals = add(vals, v)
         }
         return join(heads, 4) " · " key "=" join(vals, 6)
     }
