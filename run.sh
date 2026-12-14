@@ -31,7 +31,7 @@ TESTER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TESTER=$(basename "$TESTER_DIR")
 cd "$TESTER_DIR/.." || exit 1
 TMP=$(mktemp -d "/tmp/$TESTER.XXXXXX") || exit 1
-export FAIRY_STATS=$TMP/stats   # each test binary appends "passed failed warned"
+export FAIRY_STATS=$TMP/stats   # each test binary appends "passed failed warned", a Valgrind run "... vg"
 export FAIRY_TESTER_DIR=$TESTER_DIR  # the test binaries tell the project's code from the tester's
 VG_LOG=$TESTER_DIR/valgrind.log # the full reports of the Valgrind runs that found something
 export FAIRY_SANITIZER_LOG=$TESTER/sanitizer.log    # the full sanitizer reports (relative: shown as is)
@@ -85,7 +85,7 @@ clean_project() { :; }
 kill_tree() { local c; for c in $(pgrep -P "$1" 2> /dev/null); do kill_tree "$c"; done; kill "$1" 2> /dev/null; }
 
 finish() {
-    local rc=$? pid total=0 ko=0 warned=0 secs
+    local rc=$? pid total=0 ko=0 runs=0 bad=0 warned=0 secs counts
     for pid in $(pgrep -P $$ 2> /dev/null); do kill_tree "$pid"; done
     if [[ $rc -eq 130 ]]; then
         clean_project; rm -rf "$TMP"
@@ -93,19 +93,22 @@ finish() {
         return
     fi
     step 🧹 Cleanup; clean_project; ok
-    [[ -f $FAIRY_STATS ]] && read -r total ko warned < <(awk '{p += $1; f += $2; w += $3} END {print p + f, f + 0, w + 0}' "$FAIRY_STATS")
+    [[ -f $FAIRY_STATS ]] && read -r total ko runs bad warned < <(awk '{w += $3} $4 == "vg" {vp += $1; vf += $2; next}
+        {p += $1; f += $2} END {print p + f, f + 0, vp + vf, vf + 0, w + 0}' "$FAIRY_STATS")
     rm -rf "$TMP"
     secs=$(( ($(date +%s%N) - START) / 10000000 ))
     printf -v secs '%d.%02ds' $((secs / 100)) $((secs % 100))
     echo
     if [[ $FAILED -eq 0 ]]; then
+        counts="$total tests"
+        [[ $runs -gt 0 ]] && counts+=" and $runs Valgrind run$( ((runs > 1)) && echo s)"
         box "$GREEN" "OH MY, YOU PASSED!"
-        printf '\n%s✔ %d tests passed in %s%s\n' "$GREEN" "$total" "$secs" "$RESET"
+        printf '\n%s✔ %s passed in %s%s\n' "$GREEN" "$counts" "$secs" "$RESET"
     else
+        [[ $ko -gt 0 ]] && counts="$ko/$total tests"
+        [[ $bad -gt 0 ]] && counts+="${counts:+ and }$bad/$runs Valgrind run$( ((runs > 1)) && echo s)"
         box "$RED" "OH NO... YOU FAILED!"
-        printf '\n%s✘ %s' "$RED" "$FAILED_STEPS"
-        [[ $ko -gt 0 ]] && printf ' · %d/%d tests failed' "$ko" "$total"
-        printf ' · %s%s\n' "$secs" "$RESET"
+        printf '\n%s✘ %s%s · %s%s\n' "$RED" "$FAILED_STEPS" "${counts:+ · $counts failed}" "$secs" "$RESET"
     fi
     # Under the green or red line, a step that warned or a test run that reported
     # a warning (a failed run lists them too: the tests count them apart)
@@ -302,7 +305,7 @@ tests() {
 memcheck() {
     local log=$TMP/vg.$BASHPID rc note="" mode=KO
     if ! command -v valgrind > /dev/null; then
-        echo "1 0 1" >> "$FAIRY_STATS"
+        echo "0 0 1 vg" >> "$FAIRY_STATS"
         section "valgrind · $1"; say "valgrind not found: leaks NOT checked"
         return 2
     fi
@@ -322,7 +325,7 @@ memcheck() {
         rc=1
     fi
     [[ $rc -eq 1 && -n ${LENIENT:-} ]] && rc=2 mode=WARN
-    echo "$((rc != 1)) $((rc == 1)) $((rc == 2))" >> "$FAIRY_STATS"
+    echo "$((rc != 1)) $((rc == 1)) $((rc == 2)) vg" >> "$FAIRY_STATS"
     echo "$1" > "$TMP/$JOB.vgt"
     [[ $rc -eq 0 ]] && return 0
     vg_clean < "$log" > "$TMP/$JOB.vgraw"
