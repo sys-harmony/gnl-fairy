@@ -805,7 +805,7 @@ test_part() {
     step 🔨 "$(label "Test build")"
     await asan
     for t in $basics; do for bs in $BUFFER_SIZES; do builds+=("basic:$t:$bs"); done; done
-    for bs in $EDGE_SIZES; do builds+=("edge:edge_tests.c:$bs"); done
+    for bs in $EDGE_SIZES; do builds+=("edge:basic_tests.c:$bs"); done
     for t in $leaks; do for bs in $VG_SIZES; do builds+=("leak:$t:$bs"); done; done
     for b in "${builds[@]}"; do
         IFS=: read -r kind t bs <<< "$b"
@@ -827,8 +827,8 @@ test_part() {
         IFS=: read -r kind t bs <<< "$b"
         bin="$TMP/$tag${t%.c}_bs$bs"
         case $kind in
-            basic) queue "$list" "r_$tag${t%.c}$bs" asan_tests "${t%.c}" "$bin" "$t" "$bs" "$srcs" ;;
-            edge)  [[ -x $bin ]] && queue "$list" "r_${tag}edge$bs" lenient asan_tests "edge_tests" "$bin" "$t" "$bs" "$srcs" ;;
+            basic) queue "$list" "r_$tag${t%.c}$bs" asan_tests "${t%.c} · BUFFER_SIZE=$bs" "$bin" "$t" "$bs" "$srcs" ;;
+            edge)  [[ -x $bin ]] && queue "$list" "r_${tag}edge$bs" lenient asan_tests "${t%.c} · BUFFER_SIZE=$bs" "$bin" "$t" "$bs" "$srcs" ;;
             leak)  name=${t%.c}
                    [[ -n $pfx && $t != *_bonus.c ]] && name+=" (bonus build)"
                    queue "$list" "r_$tag${t%.c}$bs" memcheck "$name · BUFFER_SIZE=$bs" "$bin" ;;

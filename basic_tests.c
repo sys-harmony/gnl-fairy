@@ -4,8 +4,9 @@
  * Each scenario writes known content to a temp file and reads it back line by
  * line against the reference split (see gnl_check_fd). The expected lines do
  * not depend on BUFFER_SIZE, so run.sh builds this file for 1, 42, 9999 and
- * 10000000 and runs it each time. A test given a content only is checked as
- * is. What is debatable only warns: a working get_next_line never fails here.
+ * 10000000 and runs it each time; at 0 and -1, outside the subject, main runs
+ * the last group alone. A test given a content only is checked as is. What
+ * is debatable only warns: a working get_next_line never fails here.
  */
 
 /* ************************************************************************** */
@@ -248,7 +249,37 @@ static const t_test	g_state[] = {
 	{"read() size and reading ahead (subject rules)", read_rules_test},
 };
 
+/* ************************************************************************** */
+/*                      BUFFER_SIZE outside the subject                       */
+/* ************************************************************************** */
+
+/*
+ * BUFFER_SIZE <= 0: whatever goes wrong only warns. A sane get_next_line
+ * returns NULL, or the right lines if it falls back on a size of its own,
+ * without crashing, hanging or overflowing (AddressSanitizer is on).
+ */
+static void	degenerate_test(void) {
+	const char	*content = "abc\ndef\n";
+	int			fd = gnl_tmp_open(content);
+	char		*line = get_next_line(fd);
+	char		b[96];
+
+	if (line && strcmp(line, "abc\n"))
+		fail("expected NULL or \"abc\\n\" as first line, got %s", gnl_show(line, b));
+	if (line)
+		gnl_check_fd(fd, content + 4);
+}
+
+static const t_test	g_outside[] = {
+	{"NULL or the right lines, no crash", degenerate_test},
+};
+
 int	main(void) {
+	if (BUFFER_SIZE <= 0) {
+		g_lenient = 1;
+		RUN_GROUP("outside the subject", g_outside);
+		return fairy_summary();
+	}
 	RUN_GROUP("lines", g_basic);
 	RUN_GROUP("long lines", g_long);
 	RUN_GROUP("fds", g_fd);
