@@ -8,6 +8,12 @@
 
 set -u
 
+# Linux and bash 4.4+ only: stop before anything fails obscurely (macOS ships bash 3.2)
+if [[ $(uname -s) != Linux ]] || (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404 )); then
+    echo "$0: needs Linux and bash 4.4+, not $(uname -s) and bash $BASH_VERSION" >&2
+    exit 2
+fi
+
 # Colors on a terminal only, and never with NO_COLOR set (no-color.org)
 if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
     RED=$'\033[31m' GREEN=$'\033[32m' YELLOW=$'\033[33m' PINK=$'\033[95m'
@@ -153,9 +159,9 @@ kill_tree() { local c; for c in $(pgrep -P "$1" 2> /dev/null); do kill_tree "$c"
 finish() {
     local rc=$? pid total=0 ko=0 runs=0 bad=0 warned=0 secs counts
     for pid in $(pgrep -P $$ 2> /dev/null); do kill_tree "$pid"; done
-    if [[ $rc -eq 130 ]]; then
+    if [[ -n ${ABORT:-} ]]; then
         clean_project; rm -rf "$TMP"
-        out '\n%sInterrupted: no verdict.%s\n\n' "$YELLOW" "$RESET"
+        out '\n%s%s: no verdict.%s\n\n' "$YELLOW" "$ABORT" "$RESET"
         trace_path
         return
     fi
@@ -186,7 +192,34 @@ finish() {
 # trace_path: where the trace is, last on the terminal
 trace_path() { [[ -z $TRACE ]] || TO=term out '%sfull trace: %s%s\n\n' "$DIM" "${TRACE#"$PWD"/}" "$RESET"; }
 trap finish EXIT
-trap 'exit 130' INT TERM
+trap 'ABORT=Interrupted; exit 130' INT TERM
+
+# ---- requirements ------------------------------------------------------------
+# require <tools...>: stops the run, without a verdict, when a tool it cannot
+# do without is missing, and says which package installs it. Valgrind and
+# norminette only skip their check, with a warning.
+require() {
+    local t missing=""
+    for t in "$@"; do command -v "$t" > /dev/null || missing+=" $t"; done
+    [[ -z $missing ]] && return
+    step 🧰 Tools; status "$RED" Missing
+    say "not found:$missing"
+    say "to install:" "$(install_hint $(for t in $missing; do package "$t"; done | sort -u))"
+    ABORT="Missing tools"
+    exit 2
+}
+package() {
+    case $1 in
+        cc|make) echo build-essential ;;
+        ar|nm|size) echo binutils ;;
+        timeout) echo coreutils ;;
+        *) echo "$1" ;;
+    esac
+}
+# install_hint <packages...>: the command on Debian and Ubuntu, as on 42's machines
+install_hint() {
+    if command -v apt-get > /dev/null; then echo "sudo apt install $*"; else echo "$* (Debian package names)"; fi
+}
 
 # ---- background jobs ---------------------------------------------------------
 # job <name> <cmd...>: runs cmd in the background, at most JOBS at once. Its
@@ -375,9 +408,9 @@ tests() {
 # issues go to $TMP/$JOB.vg for vg_summary, the report itself to valgrind.log.
 memcheck() {
     local log=$TMP/vg.$BASHPID rc note="" mode=KO
-    if ! command -v valgrind > /dev/null; then
+    echo "$1" > "$TMP/$JOB.vgt"
+    if ! command -v valgrind > /dev/null; then      # vg_summary says it once
         echo "0 0 1 vg" >> "$FAIRY_STATS"
-        section "valgrind · $1"; say "valgrind not found: leaks NOT checked"
         return 2
     fi
     : > "$TMP/$JOB.vg"
@@ -397,7 +430,6 @@ memcheck() {
     fi
     [[ $rc -eq 1 && -n ${LENIENT:-} ]] && rc=2 mode=WARN
     echo "$((rc != 1)) $((rc == 1)) $((rc == 2)) vg" >> "$FAIRY_STATS"
-    echo "$1" > "$TMP/$JOB.vgt"
     [[ $rc -eq 0 ]] && return 0
     vg_clean < "$log" > "$TMP/$JOB.vgraw"
     [[ -n $mode ]] && vg_records "$1" "$mode" < "$TMP/$JOB.vgraw" > "$TMP/$JOB.vg"
@@ -527,6 +559,12 @@ vg_summary() {
         { printf '═══ %s\n\n' "$(cat "$TMP/$name.vgt")"; cat "$TMP/$name.vgraw"; echo; } >> "$VG_LOG"
     done
     [[ $total -eq 0 ]] && return
+    if ! command -v valgrind > /dev/null; then
+        section "valgrind"; say "valgrind not found: leaks NOT checked"
+        say "to install it: $(install_hint valgrind)"
+        SEP=3
+        return
+    fi
     if [[ ${#files[@]} -gt 0 || $VERBOSE -eq 1 ]]; then TO=term vg_report "$VERBOSE"; SEP=$((SEP | 1)); fi
     if [[ -n $TRACE ]]; then TO=trace vg_report 1; SEP=$((SEP | 2)); fi
 }
@@ -674,6 +712,7 @@ BONUS_FILES="get_next_line_bonus.c get_next_line_utils_bonus.c get_next_line_bon
 KEEP="$MANDATORY $BONUS_FILES"      # no Makefile: these are the files, whatever they hold
 
 banner GNL-FAIRY BUFFER_SIZE "$BUFFER_SIZES, under Valgrind $VG_SIZES, outside the subject $EDGE_SIZES"
+require cc nm size timeout
 norm_start
 
 # AddressSanitizer catches overflows in every functional test, when the
