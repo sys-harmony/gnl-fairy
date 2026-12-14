@@ -258,6 +258,7 @@ check_norm() {
     await norm
     if ! command -v norminette > /dev/null; then
         warn; say "norminette not found: the norm was NOT checked"
+        say "to install it: pipx install norminette"
     elif [[ -z $(sources) ]]; then
         fail; say "no .c or .h file to check"
     elif [[ $(rc norm) -eq 0 ]]; then

@@ -99,7 +99,7 @@ Warnings, for get_next_line:
 - anything going wrong with `BUFFER_SIZE` 0 or -1, outside the subject
 - a README that does not look like the subject's description, project files git does not track, or deleted but still committed
 - outside git, a `.c` with an active `main()` that the build does not use (a local test): left out of the checks, and named; a `main()` in a comment does not count, one left in a built source stays graded
-- `norminette` or `valgrind` missing: that check did not run
+- `norminette` or `valgrind` missing: that check did not run (the tester gives the command that installs norminette)
 
 ## 🧪 What is checked
 
@@ -138,7 +138,7 @@ Warnings, for get_next_line:
 
 ## 📋 Requirements
 
-Linux with `bash` 4.4+, `cc` (AddressSanitizer used when available), `nm`, `valgrind`, `norminette`, `perl` and coreutils.
+Linux with `bash` 4.4+, `cc` (AddressSanitizer used when available), `nm`, `valgrind`, `norminette` (`pipx install norminette`), `perl` and coreutils.
 
 ## 📁 Structure
 
