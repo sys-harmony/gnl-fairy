@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/sys-harmony/gnl-fairy/actions/workflows/selftest.yml"><img alt="selftest" src="https://img.shields.io/github/actions/workflow/status/sys-harmony/gnl-fairy/selftest.yml?branch=main&style=flat-square&label=selftest&labelColor=0d1117"></a>
   <img alt="42 subject v14.3" src="https://img.shields.io/badge/42_subject-v14.3-a21caf?style=flat-square&labelColor=0d1117">
   <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-a21caf?style=flat-square&labelColor=0d1117&logo=linux&logoColor=white">
   <img alt="Bash 4.4+" src="https://img.shields.io/badge/Bash-4.4%2B-a21caf?style=flat-square&labelColor=0d1117&logo=gnubash&logoColor=white">
@@ -136,6 +137,10 @@ Warnings, for get_next_line:
 - `-Wl,--wrap=malloc,--wrap=read` lets the tests make a `malloc` fail, make `read` fail on one fd or deliver a few bytes at a time, and watch what `read` is asked.
 - Expected lines come from the content itself (`gnl_expected_next`): a scenario is one line in a table.
 
+## ✅ Self-test
+
+The tester is tested too. `selftest/project/` holds a reference project that must pass without a warning, `selftest/bugs/` one patch per bug the tester must catch, each with the lines it must report. `selftest/selftest.sh` runs the tester on all of them, as cloned in a project; GitHub Actions does it on every push and pull request, on Ubuntu 22.04 as on 42's machines and on the latest Ubuntu, and keeps the traces.
+
 ## 📋 Requirements
 
 Linux with `bash` 4.4+, `cc` (AddressSanitizer used when available), `nm`, `valgrind`, `norminette` (`pipx install norminette`), `perl` and coreutils.
@@ -144,6 +149,7 @@ Linux with `bash` 4.4+, `cc` (AddressSanitizer used when available), `nm`, `valg
 
 ```
 gnl-fairy/
+├── .github/workflows/   # the self-test, on every push
 ├── assets/banner.svg    # this page's banner
 ├── LICENSE              # MIT
 ├── run.sh               # the steps; its "fairy core" is shared by the trio
@@ -152,7 +158,8 @@ gnl-fairy/
 ├── basic_tests.c        # mandatory scenarios; at BUFFER_SIZE 0 and -1, warnings only
 ├── basic_tests_bonus.c  # several fds at once
 ├── leak_tests.c         # under Valgrind
-└── leak_tests_bonus.c   # under Valgrind, several fds
+├── leak_tests_bonus.c   # under Valgrind, several fds
+└── selftest/            # a reference project, the bugs it must catch
 ```
 
 ## 💖 Credits
