@@ -748,7 +748,7 @@ compile() { cc -Wall -Wextra -Werror ${3:+-D BUFFER_SIZE=$3} -I. -c "$2" -o "$TM
 
 # check_part <prefix> <header> <sources...>: the static checks of one part
 check_part() {
-    local pfx=$1 hdr=$2 tag=${1:0:1} src bs sym objs="" issues=() globals statics big huge
+    local pfx=$1 hdr=$2 tag=${1:0:1} src bs sizes nodef sym objs="" issues=() globals statics big huge
     shift 2
 
     # The prototype as the compiler sees it: undeclared or conflicting fails
@@ -768,12 +768,19 @@ check_part() {
         for bs in "" $BUFFER_SIZES; do job "cc_$tag$src$bs" compile "$tag" "$src" "$bs"; done
     done
     for src in "$@"; do
+        sizes="" nodef=0
         for bs in "" $BUFFER_SIZES; do
             await "cc_$tag$src$bs"
             [[ $(rc "cc_$tag$src$bs") -eq 0 ]] && continue
-            issues+=("$src does not compile ${bs:+with -D BUFFER_SIZE=$bs}${bs:-without -D BUFFER_SIZE (no default?)}")
+            if [[ -z $bs ]]; then nodef=1; else sizes+="${sizes:+, }$bs"; fi
             head -n 6 "$TMP/cc_$tag$src$bs.log" > "$TMP/cc.err"
         done
+        if [[ $nodef -eq 1 && $sizes == "${BUFFER_SIZES// /, }" ]]; then
+            issues+=("$src does not compile")
+        else
+            [[ $nodef -eq 0 ]] || issues+=("$src does not compile without -D BUFFER_SIZE (no default?)")
+            [[ -z $sizes ]] || issues+=("$src does not compile with -D BUFFER_SIZE=$sizes")
+        fi
     done
     verdict "${issues[@]}"
     [[ ${#issues[@]} -eq 0 ]] || { quote < "$TMP/cc.err"; exit 1; }
