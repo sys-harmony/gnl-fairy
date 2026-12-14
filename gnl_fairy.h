@@ -28,9 +28,6 @@
 # define WIDTH			46		// as in run.sh
 # define TEST_TIMEOUT	10		// seconds before a test counts as hanging
 # define OUTPUT_LIMIT	(8 << 20)	// bytes a test may write to files
-# ifndef VERBOSE
-#  define VERBOSE		0
-# endif
 
 // =============================
 // 🧩 Type(s)

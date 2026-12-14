@@ -1,6 +1,6 @@
 #!/bin/bash
 # gnl-fairy: a tester for 42's get_next_line (subject v14.3).
-# Clone it inside your get_next_line repository, then: ./run.sh [-v|--verbose]
+# Clone it inside your get_next_line repository, then: ./run.sh [-v|--verbose] [--log[=FILE]]
 
 # ═════════════════════════════════ fairy core ═════════════════════════════════
 # Identical in libft-fairy, printf-fairy and gnl-fairy: display, steps, the
@@ -8,68 +8,149 @@
 
 set -u
 
-RED=$'\033[31m' GREEN=$'\033[32m' YELLOW=$'\033[33m' PINK=$'\033[95m'
-BOLD=$'\033[1m' DIM=$'\033[2m' RESET=$'\033[0m'
-WIDTH=46                        # banner width; every status word ends there
-JOBS=$(nproc 2> /dev/null || echo 4)
-VERBOSE=0
+# Linux and bash 4.4+ only: stop before anything fails obscurely (macOS ships bash 3.2)
+if [[ $(uname -s) != Linux ]] || (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404 )); then
+    echo "$0: needs Linux and bash 4.4+, not $(uname -s) and bash $BASH_VERSION" >&2
+    exit 2
+fi
 
+# Colors on a terminal only, and never with NO_COLOR set (no-color.org)
+if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
+    RED=$'\033[31m' GREEN=$'\033[32m' YELLOW=$'\033[33m' PINK=$'\033[95m'
+    BOLD=$'\033[1m' DIM=$'\033[2m' RESET=$'\033[0m'
+else
+    RED="" GREEN="" YELLOW="" PINK="" BOLD="" DIM="" RESET=""
+fi
+COLOR_CODE=$'\e\\[[0-9;]*m'
+WIDTH=46                       # banner width; every status word ends there
+JOBS=$(nproc 2> /dev/null || echo 4)
+TESTER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+TESTER=$(basename "$TESTER_DIR")
+VERBOSE=0 TRACE="" ARGS="$*"
+
+usage() { echo "usage: $0 [-v|--verbose] [--log[=FILE]]"; }
 for arg in "$@"; do
     case $arg in
         -v|--verbose) VERBOSE=1 ;;
-        -h|--help)    echo "usage: $0 [-v|--verbose]"; exit 0 ;;
-        *)            echo "usage: $0 [-v|--verbose]" >&2; exit 2 ;;
+        --log)        TRACE=$TESTER_DIR/trace.log ;;
+        --log=?*)     TRACE=${arg#--log=}; [[ $TRACE == /* ]] || TRACE=$PWD/$TRACE ;;
+        -h|--help)    usage; exit 0 ;;
+        *)            usage >&2; exit 2 ;;
     esac
 done
 
-TESTER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-TESTER=$(basename "$TESTER_DIR")
 cd "$TESTER_DIR/.." || exit 1
+# The trace of --log: what the run shows, with every test as -v shows them
+if [[ -n $TRACE ]] && ! { : > "$TRACE"; } 2> /dev/null; then
+    echo "$0: cannot write $TRACE" >&2; exit 2
+fi
+[[ -z $TRACE ]] || exec 3> "$TRACE"
 TMP=$(mktemp -d "/tmp/$TESTER.XXXXXX") || exit 1
-export FAIRY_STATS=$TMP/stats   # each test binary appends "passed failed warned"
+export FAIRY_STATS=$TMP/stats   # each test binary appends "passed failed warned", a Valgrind run "... vg"
 export FAIRY_TESTER_DIR=$TESTER_DIR  # the test binaries tell the project's code from the tester's
+export FAIRY_TMP=$TMP               # and from the copies of the project made there
 VG_LOG=$TESTER_DIR/valgrind.log # the full reports of the Valgrind runs that found something
 export FAIRY_SANITIZER_LOG=$TESTER/sanitizer.log    # the full sanitizer reports (relative: shown as is)
 rm -f "$VG_LOG" "$FAIRY_SANITIZER_LOG"
 FAILED=0 WARNED=0 FAILED_STEPS="" START=$(date +%s%N)
-SEP=0                           # 1 once details were printed: a blank line before the next step
+SEP=0                           # details printed, a blank line before the next step: 1 terminal, 2 trace
 declare -A PIDS
 
 # ---- display -----------------------------------------------------------------
+# out <printf args>: prints to the terminal and to the trace, which never has
+# colors. TO=term or TO=trace, set for one call, prints to that one only.
+out() {
+    local s
+    printf -v s "$@"
+    if [[ ${TO:-} != trace ]]; then [[ -n $RESET ]] || uncolor s; printf '%s' "$s"; fi
+    if [[ -n $TRACE && ${TO:-} != term ]]; then uncolor s; printf '%s' "$s" >&3; fi
+}
+# uncolor <var>: removes the color codes from the variable named (the test
+# binaries and norminette always print them)
+uncolor() { local -n v_=$1; while [[ $v_ =~ $COLOR_CODE ]]; do v_=${v_//"${BASH_REMATCH[0]}"/}; done; }
+
 # box <color> <text> [emoji]: a WIDTH-wide double-line box, text centered
 box() {
     local text=$2 w=${#2} bar l
     [[ -n ${3:-} ]] && text+=" $3" w=$((w + 3))
     printf -v bar '%*s' $((WIDTH - 2)) ''
     l=$(( (WIDTH - 2 - w) / 2 ))
-    printf '%s╔%s╗\n║%*s%s%*s║\n╚%s╝%s\n' "$1" "${bar// /═}" $l '' "$text" \
+    out '%s╔%s╗\n║%*s%s%*s║\n╚%s╝%s\n' "$1" "${bar// /═}" $l '' "$text" \
         $((WIDTH - 2 - w - l)) '' "${bar// /═}" "$RESET"
 }
 
 # step <emoji> <label> opens a step line, after a blank one if the previous step
 # printed details (SEP); ok, fail, warn or note closes it with a dot leader and
 # a status word ending in column WIDTH. Details go below.
-step() { [[ $SEP -eq 1 ]] && { echo; SEP=0; }; STEP=$2 STEP_COL=$((${#2} + 4)); printf '%s %s ' "$1" "$2"; }
+step() {
+    (( SEP & 1 )) && TO=term out '\n'
+    (( SEP & 2 )) && TO=trace out '\n'
+    SEP=0 STEP=$2 STEP_COL=$((${#2} + 4))
+    out '%s %s ' "$1" "$2"
+}
 status() {
     local dots
     printf -v dots '%*s' $((WIDTH - STEP_COL - ${#2} - 1)) ''
-    printf '%s%s%s %s%s%s\n' "$DIM" "${dots// /.}" "$RESET" "$1" "$2" "$RESET"
+    out '%s%s%s %s%s%s\n' "$DIM" "${dots// /.}" "$RESET" "$1" "$2" "$RESET"
 }
 ok()   { status "$GREEN" Done; }
-fail() { FAILED=1 SEP=1 FAILED_STEPS+="${FAILED_STEPS:+, }$STEP"; status "$RED" Failed; }
-warn() { WARNED=1 SEP=1; status "$YELLOW" Warning; }
+fail() { FAILED=1 SEP=3 FAILED_STEPS+="${FAILED_STEPS:+, }$STEP"; status "$RED" Failed; }
+warn() { WARNED=1 SEP=3; status "$YELLOW" Warning; }
 note() { status "$BOLD" "$1"; }
 # verdict <issues...>: fails with one line per issue, or succeeds
 verdict() { if [[ $# -eq 0 ]]; then ok; else fail; for i in "$@"; do say "$i"; done; fi; }
 
-say()   { printf '   ↳ %s\n' "$*"; }          # one detail line under a step
-quote() { sed 's/^/     /'; }                  # indents what it reads
+say() { out '   ↳ %s\n' "$*"; }              # one detail line under a step
+quote() {                                   # indents what it reads
+    local s
+    s=$(sed 's/^/     /')
+    [[ -z $s ]] || out '%s\n' "$s"
+}
 
 # section <title>: the header of a block of results, as test binaries print it
 section() {
     local line n=$((WIDTH - ${#1} - 4))
     printf -v line '%*s' $((n > 3 ? n : 3)) ''
-    printf '\n%s──%s %s%s%s %s%s%s\n' "$DIM" "$RESET" "$BOLD" "$1" "$RESET" "$DIM" "${line// /─}" "$RESET"
+    out '\n%s──%s %s%s%s %s%s%s\n' "$DIM" "$RESET" "$BOLD" "$1" "$RESET" "$DIM" "${line// /─}" "$RESET"
+}
+
+# banner <name> [<key> <value>]...: the title box. The trace opens with what
+# tells the run apart: date, versions, and the pairs given (BUFFER_SIZE...).
+banner() {
+    local name=$1
+    shift
+    if [[ -n $TRACE ]]; then
+        TO=trace out '%s trace · %s\n\n' "$TESTER" "$(date '+%Y-%m-%d %H:%M:%S %z')"
+        TO=trace out '%-12s %s\n' command "$TESTER/run.sh${ARGS:+ $ARGS}" tester "$(version "$TESTER_DIR")" \
+            project "$(version .)" system "$(uname -srm), $JOBS cores" tools "$(tools)" "$@"
+    fi
+    out '\n'; box "$PINK" "$name" 🧚; out '\n'
+}
+
+# version <dir>: the commit of the git repository at dir, and its date
+version() {
+    local top id
+    if ! top=$(git -C "$1" rev-parse --show-toplevel 2> /dev/null); then
+        echo "not a git repository"; return
+    fi
+    # a tester copied into the project, not cloned, has no commit of its own
+    [[ $1 != "$TESTER_DIR" || $top == "$TESTER_DIR" ]] || { echo "unknown, not a git clone"; return; }
+    id=$(git -C "$1" describe --tags --always 2> /dev/null) || { echo "no commit yet"; return; }
+    id+=" ($(git -C "$1" log -1 --format=%cs))"
+    git -C "$1" diff --quiet HEAD -- . 2> /dev/null || id+=", uncommitted changes"
+    echo "$id"
+}
+
+# tools: the versions of the compiler, valgrind and norminette
+tools() {
+    local t v list=""
+    for t in cc valgrind norminette; do
+        v=$($t --version 2> /dev/null | head -n 1)
+        case $t:$v in cc:*clang*) t="cc (clang)" ;; cc:?*) t="cc (gcc)" ;; esac
+        v=$(grep -oE '[0-9]+(\.[0-9]+)+' <<< "$v" | head -n 1)
+        list+="${list:+ · }$t ${v:-not found}"
+    done
+    echo "$list"
 }
 
 # ---- end of run: cleanup and verdict -----------------------------------------
@@ -77,45 +158,79 @@ clean_project() { :; }
 kill_tree() { local c; for c in $(pgrep -P "$1" 2> /dev/null); do kill_tree "$c"; done; kill "$1" 2> /dev/null; }
 
 finish() {
-    local rc=$? pid total=0 ko=0 warned=0 secs
+    local rc=$? pid total=0 ko=0 runs=0 bad=0 warned=0 secs counts
     for pid in $(pgrep -P $$ 2> /dev/null); do kill_tree "$pid"; done
-    if [[ $rc -eq 130 ]]; then
+    if [[ -n ${ABORT:-} ]]; then
         clean_project; rm -rf "$TMP"
-        printf '\n%sInterrupted: no verdict.%s\n\n' "$YELLOW" "$RESET"
+        out '\n%s%s: no verdict.%s\n\n' "$YELLOW" "$ABORT" "$RESET"
+        trace_path
         return
     fi
     step 🧹 Cleanup; clean_project; ok
-    [[ -f $FAIRY_STATS ]] && read -r total ko warned < <(awk '{p += $1; f += $2; w += $3} END {print p + f, f + 0, w + 0}' "$FAIRY_STATS")
+    [[ -f $FAIRY_STATS ]] && read -r total ko runs bad warned < <(awk '{w += $3} $4 == "vg" {vp += $1; vf += $2; next}
+        {p += $1; f += $2} END {print p + f, f + 0, vp + vf, vf + 0, w + 0}' "$FAIRY_STATS")
     rm -rf "$TMP"
     secs=$(( ($(date +%s%N) - START) / 10000000 ))
     printf -v secs '%d.%02ds' $((secs / 100)) $((secs % 100))
-    echo
+    out '\n'
     if [[ $FAILED -eq 0 ]]; then
+        counts="$total tests"
+        [[ $runs -gt 0 ]] && counts+=" and $runs Valgrind run$( ((runs > 1)) && echo s)"
         box "$GREEN" "OH MY, YOU PASSED!"
-        printf '\n%s✔ %d tests passed in %s%s\n' "$GREEN" "$total" "$secs" "$RESET"
+        out '\n%s✔ %s passed in %s%s\n' "$GREEN" "$counts" "$secs" "$RESET"
     else
+        [[ $ko -gt 0 ]] && counts="$ko/$total tests"
+        [[ $bad -gt 0 ]] && counts+="${counts:+ and }$bad/$runs Valgrind run$( ((runs > 1)) && echo s)"
         box "$RED" "OH NO... YOU FAILED!"
-        printf '\n%s✘ %s' "$RED" "$FAILED_STEPS"
-        [[ $ko -gt 0 ]] && printf ' · %d/%d tests failed' "$ko" "$total"
-        printf ' · %s%s\n' "$secs" "$RESET"
+        out '\n%s✘ %s%s · %s%s\n' "$RED" "$FAILED_STEPS" "${counts:+ · $counts failed}" "$secs" "$RESET"
     fi
     # Under the green or red line, a step that warned or a test run that reported
     # a warning (a failed run lists them too: the tests count them apart)
-    [[ $WARNED -eq 1 || $warned -gt 0 ]] && printf '%s⚠ warnings above: not failures, worth a look%s\n' "$YELLOW" "$RESET"
-    echo
+    [[ $WARNED -eq 1 || $warned -gt 0 ]] && out '%s⚠ warnings above: not failures, worth a look%s\n' "$YELLOW" "$RESET"
+    out '\n'
+    trace_path
 }
+# trace_path: where the trace is, last on the terminal
+trace_path() { [[ -z $TRACE ]] || TO=term out '%sfull trace: %s%s\n\n' "$DIM" "${TRACE#"$PWD"/}" "$RESET"; }
 trap finish EXIT
-trap 'exit 130' INT TERM
+trap 'ABORT=Interrupted; exit 130' INT TERM
+
+# ---- requirements ------------------------------------------------------------
+# require <tools...>: stops the run, without a verdict, when a tool it cannot
+# do without is missing, and says which package installs it. Valgrind and
+# norminette only skip their check, with a warning.
+require() {
+    local t missing=""
+    for t in "$@"; do command -v "$t" > /dev/null || missing+=" $t"; done
+    [[ -z $missing ]] && return
+    step 🧰 Tools; status "$RED" Missing
+    say "not found:$missing"
+    say "to install:" "$(install_hint $(for t in $missing; do package "$t"; done | sort -u))"
+    ABORT="Missing tools"
+    exit 2
+}
+package() {
+    case $1 in
+        cc|make) echo build-essential ;;
+        ar|nm|size) echo binutils ;;
+        timeout) echo coreutils ;;
+        *) echo "$1" ;;
+    esac
+}
+# install_hint <packages...>: the command on Debian and Ubuntu, as on 42's machines
+install_hint() {
+    if command -v apt-get > /dev/null; then echo "sudo apt install $*"; else echo "$* (Debian package names)"; fi
+}
 
 # ---- background jobs ---------------------------------------------------------
 # job <name> <cmd...>: runs cmd in the background, at most JOBS at once. Its
 # output lands in $TMP/<name>.log, its exit status in $TMP/<name>.rc; cmd
-# finds its name in JOB.
+# finds its name in JOB. run_queue shows the output, to the trace too.
 job() {
     local name=$1
     shift
     while [[ $(jobs -rp | wc -l) -ge $JOBS ]]; do wait -n; done
-    { JOB=$name; "$@" > "$TMP/$name.log" 2>&1; echo $? > "$TMP/$name.rc"; } &
+    { JOB=$name TRACE=""; "$@" > "$TMP/$name.log" 2>&1 3>&-; echo $? > "$TMP/$name.rc"; } &
     PIDS[$name]=$!
 }
 await() { local n; for n in "$@"; do wait "${PIDS[$n]}" 2> /dev/null; done; }
@@ -177,6 +292,7 @@ check_norm() {
     await norm
     if ! command -v norminette > /dev/null; then
         warn; say "norminette not found: the norm was NOT checked"
+        say "to install it: pipx install norminette"
     elif [[ -z $(sources) ]]; then
         fail; say "no .c or .h file to check"
     elif [[ $(rc norm) -eq 0 ]]; then
@@ -255,6 +371,31 @@ emitted() {
     [[ $1 =~ ^(memset|memcpy|memmove|__stack_chk_fail|_GLOBAL_OFFSET_TABLE_)$ ]] && ! grep -qw -- "$1" "$TMP/code"
 }
 
+# ---- AddressSanitizer --------------------------------------------------------
+# In the functional tests it catches overflows and uses after free where they
+# happen, crash or not. Leaks stay Valgrind's: it cannot run a sanitized
+# binary. asan_start tries ASan in the background; asan_ready sets ASAN to its
+# flags, or empty, with a warning once, when it does not work here.
+ASAN_FLAGS="-fsanitize=address -fno-omit-frame-pointer"
+export ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1
+asan_start() {
+    printf 'int main(void) { return 0; }\n' > "$TMP/probe.c"
+    job asan sh -c "cc $ASAN_FLAGS '$TMP/probe.c' -o '$TMP/probe' && timeout 10 '$TMP/probe'"
+}
+asan_ready() {
+    await asan
+    ASAN=$ASAN_FLAGS
+    [[ $(rc asan) -eq 0 ]] && return
+    ASAN=""
+    [[ -n ${ASAN_SAID:-} ]] && return
+    ASAN_SAID=1
+    step 🧯 AddressSanitizer
+    warn; say "does not work here: memory errors are caught only when they crash"
+    head -n 1 "$TMP/asan.log" | cut -c 1-100 | quote
+    # built but stopped: older ASan versions fail on kernels with more ASLR entropy
+    [[ -x $TMP/probe ]] && say "if the kernel is recent: sudo sysctl vm.mmap_rnd_bits=28"
+}
+
 # ---- test runs ---------------------------------------------------------------
 # died <status>: why a run under timeout ended badly
 died() {
@@ -293,9 +434,9 @@ tests() {
 # issues go to $TMP/$JOB.vg for vg_summary, the report itself to valgrind.log.
 memcheck() {
     local log=$TMP/vg.$BASHPID rc note="" mode=KO
-    if ! command -v valgrind > /dev/null; then
-        echo "1 0 1" >> "$FAIRY_STATS"
-        section "valgrind · $1"; say "valgrind not found: leaks NOT checked"
+    echo "$1" > "$TMP/$JOB.vgt"
+    if ! command -v valgrind > /dev/null; then      # vg_summary says it once
+        echo "0 0 1 vg" >> "$FAIRY_STATS"
         return 2
     fi
     : > "$TMP/$JOB.vg"
@@ -314,8 +455,7 @@ memcheck() {
         rc=1
     fi
     [[ $rc -eq 1 && -n ${LENIENT:-} ]] && rc=2 mode=WARN
-    echo "$((rc != 1)) $((rc == 1)) $((rc == 2))" >> "$FAIRY_STATS"
-    echo "$1" > "$TMP/$JOB.vgt"
+    echo "$((rc != 1)) $((rc == 1)) $((rc == 2)) vg" >> "$FAIRY_STATS"
     [[ $rc -eq 0 ]] && return 0
     vg_clean < "$log" > "$TMP/$JOB.vgraw"
     [[ -n $mode ]] && vg_records "$1" "$mode" < "$TMP/$JOB.vgraw" > "$TMP/$JOB.vg"
@@ -430,10 +570,10 @@ vg_records() {
 
 # vg_summary <runs...>: one section for the Valgrind runs of a list. An issue
 # found by several runs or tests shows once, where it starts in the project's
-# code; the full reports go to valgrind.log. -v shows every issue, and the
-# clean runs in one line. Returns 1 when it printed nothing.
+# code; the full reports go to valgrind.log. -v and the trace show every
+# issue, and the clean runs in one line.
 vg_summary() {
-    local name total=0 files=() clean="" out
+    local name total=0 files=() clean=""
     for name in "$@"; do
         [[ -f $TMP/$name.vgt ]] || continue
         total=$((total + 1))
@@ -444,9 +584,21 @@ vg_summary() {
         files+=("$TMP/$name.vg")
         { printf '═══ %s\n\n' "$(cat "$TMP/$name.vgt")"; cat "$TMP/$name.vgraw"; echo; } >> "$VG_LOG"
     done
-    [[ ${#files[@]} -eq 0 && ( $VERBOSE -eq 0 || $total -eq 0 ) ]] && return 1
-    [[ ${#files[@]} -eq 0 ]] && files=(/dev/null)
-    out=$(awk -F '\t' -v total="$total" -v logf="$TESTER/valgrind.log" -v clean="$clean" -v verbose="$VERBOSE" \
+    [[ $total -eq 0 ]] && return
+    if ! command -v valgrind > /dev/null; then
+        section "valgrind"; say "valgrind not found: leaks NOT checked"
+        say "to install it: $(install_hint valgrind)"
+        SEP=3
+        return
+    fi
+    if [[ ${#files[@]} -gt 0 || $VERBOSE -eq 1 ]]; then TO=term vg_report "$VERBOSE"; SEP=$((SEP | 1)); fi
+    if [[ -n $TRACE ]]; then TO=trace vg_report 1; SEP=$((SEP | 2)); fi
+}
+
+# vg_report <verbose>: the section of vg_summary, from its total, files and clean
+vg_report() {
+    local report
+    report=$(awk -F '\t' -v total="$total" -v logf="$TESTER/valgrind.log" -v clean="$clean" -v verbose="$1" \
         -v green="$GREEN" -v red="$RED" -v yellow="$YELLOW" -v dim="$DIM" -v reset="$RESET" '
     function add(list, item,    i, n, a) {         # a list without duplicates
         if (item == "") return list
@@ -467,15 +619,17 @@ vg_summary() {
     function plural(x, word) { return commas(x) " " word (x == 1 ? "" : "s") }
     # runs: "leak_tests · BUFFER_SIZE=1", "leak_tests · BUFFER_SIZE=42" read
     # "leak_tests · BUFFER_SIZE=1, 42"
-    function runs(list,    i, n, a, k, key, heads, vals) {
+    function runs(list,    i, n, a, k, v, key, heads, vals) {
         n = split(list, a, SUBSEP)
         for (i = 1; i <= n; i++) {
             if (!match(a[i], / · [^ =]+=[^ ]+$/)) return join(list, 4)
-            k = substr(a[i], RSTART + 3); sub(/=.*/, "", k)
+            # cut with sub(), not offsets: " · " is 3 characters to gawk, 4 bytes to mawk
+            k = substr(a[i], RSTART); sub(/^ · /, "", k)
+            v = k; sub(/^[^=]*=/, "", v); sub(/=.*/, "", k)
             if (key != "" && k != key) return join(list, 4)
             key = k
             heads = add(heads, substr(a[i], 1, RSTART - 1))
-            vals = add(vals, substr(a[i], RSTART + length(k) + 4))
+            vals = add(vals, v)
         }
         return join(heads, 4) " · " key "=" join(vals, 6)
     }
@@ -533,12 +687,12 @@ vg_summary() {
         }
         if (ng > max) printf "     … %d more in the full reports (or with -v)\n", ng - max
         if (ng) printf "     %sfull reports: %s%s\n", dim, logf, reset
-    }' "${files[@]}" 2> /dev/null)
-    if [[ $out != valgrind* ]]; then        # never hide a failure behind a broken summary
-        section valgrind; say "issues found, see $TESTER/valgrind.log"; return 0
+    }' "${files[@]:-/dev/null}" 2> /dev/null)
+    if [[ $report != valgrind* ]]; then     # never hide a failure behind a broken summary
+        section valgrind; say "issues found, see $TESTER/valgrind.log"; return
     fi
-    section "${out%%$'\n'*}"
-    printf '%s\n' "${out#*$'\n'}"
+    section "${report%%$'\n'*}"
+    [[ $report != *$'\n'* ]] || out '%s\n' "${report#*$'\n'}"
 }
 
 # lenient <cmd...>: runs tests or memcheck where a failure only warns
@@ -547,7 +701,7 @@ lenient() { LENIENT=1 "$@"; }
 
 # queue <list> <name> <cmd...>: starts a run in the background, in a named
 # list. run_queue <list> waits for the list, closes the step with the worst
-# status and prints the reports in order.
+# status and prints the reports in order, -v's view of them to the trace.
 queue() { local list=$1; shift; eval "Q_$list+=(\"\$1\")"; job "$@"; }
 run_queue() {
     local -n runs=Q_$1
@@ -558,12 +712,22 @@ run_queue() {
         if [[ $code -eq 2 ]]; then [[ $worst -eq 0 ]] && worst=2; elif [[ $code -ne 0 ]]; then worst=1; fi
     done
     case $worst in 0) ok ;; 2) warn ;; *) fail ;; esac
-    for name in "${runs[@]}"; do
-        [[ -s $TMP/$name.log ]] && SEP=1
-        cat "$TMP/$name.log"
-    done
-    vg_summary "${runs[@]}" && SEP=1
+    for name in "${runs[@]}"; do show "$TMP/$name.log"; done
+    vg_summary "${runs[@]}"
 }
+
+# show <log>: a test run's output, in the view of the terminal and in that of
+# the trace. The test binaries print every test, and tag the lines -v shows
+# alone with \x01, those it does not show with \x02.
+show() {
+    local s
+    s=$(view "$VERBOSE" < "$1")
+    if [[ -n $s ]]; then TO=term out '%s\n' "$s"; SEP=$((SEP | 1)); fi
+    [[ -n $TRACE ]] || return 0
+    s=$(view 1 < "$1")
+    if [[ -n $s ]]; then TO=trace out '%s\n' "$s"; SEP=$((SEP | 2)); fi
+}
+view() { if [[ $1 -eq 1 ]]; then sed '/^\x02/d; s/^\x01//'; else sed '/^\x01/d; s/^\x02//'; fi; }
 
 # ═══════════════════════════════ end of core ══════════════════════════════════
 
@@ -575,15 +739,10 @@ MANDATORY="get_next_line.c get_next_line_utils.c get_next_line.h"
 BONUS_FILES="get_next_line_bonus.c get_next_line_utils_bonus.c get_next_line_bonus.h"
 KEEP="$MANDATORY $BONUS_FILES"      # no Makefile: these are the files, whatever they hold
 
-echo; box "$PINK" "GNL-FAIRY" 🧚; echo
+banner GNL-FAIRY BUFFER_SIZE "$BUFFER_SIZES, under Valgrind $VG_SIZES, outside the subject $EDGE_SIZES"
+require cc nm size timeout
 norm_start
-
-# AddressSanitizer catches overflows in every functional test, when the
-# toolchain has it; never at BUFFER_SIZE 10000000, whose huge static arrays
-# can leave no room for its shadow memory. Leaks stay Valgrind's job.
-printf 'int main(void){return 0;}\n' > "$TMP/probe.c"
-job asan sh -c "cc -fsanitize=address '$TMP/probe.c' -o '$TMP/probe' && '$TMP/probe'"
-export ASAN_OPTIONS=detect_leaks=0
+asan_start
 
 step 🔖 Version
 BONUS=0
@@ -611,7 +770,7 @@ compile() { cc -Wall -Wextra -Werror ${3:+-D BUFFER_SIZE=$3} -I. -c "$2" -o "$TM
 
 # check_part <prefix> <header> <sources...>: the static checks of one part
 check_part() {
-    local pfx=$1 hdr=$2 tag=${1:0:1} src bs sym objs="" issues=() globals statics big huge
+    local pfx=$1 hdr=$2 tag=${1:0:1} src bs sizes nodef sym objs="" issues=() globals statics big huge
     shift 2
 
     # The prototype as the compiler sees it: undeclared or conflicting fails
@@ -631,12 +790,19 @@ check_part() {
         for bs in "" $BUFFER_SIZES; do job "cc_$tag$src$bs" compile "$tag" "$src" "$bs"; done
     done
     for src in "$@"; do
+        sizes="" nodef=0
         for bs in "" $BUFFER_SIZES; do
             await "cc_$tag$src$bs"
             [[ $(rc "cc_$tag$src$bs") -eq 0 ]] && continue
-            issues+=("$src does not compile ${bs:+with -D BUFFER_SIZE=$bs}${bs:-without -D BUFFER_SIZE (no default?)}")
+            if [[ -z $bs ]]; then nodef=1; else sizes+="${sizes:+, }$bs"; fi
             head -n 6 "$TMP/cc_$tag$src$bs.log" > "$TMP/cc.err"
         done
+        if [[ $nodef -eq 1 && $sizes == "${BUFFER_SIZES// /, }" ]]; then
+            issues+=("$src does not compile")
+        else
+            [[ $nodef -eq 0 ]] || issues+=("$src does not compile without -D BUFFER_SIZE (no default?)")
+            [[ -z $sizes ]] || issues+=("$src does not compile with -D BUFFER_SIZE=$sizes")
+        fi
     done
     verdict "${issues[@]}"
     [[ ${#issues[@]} -eq 0 ]] || { quote < "$TMP/cc.err"; exit 1; }
@@ -681,7 +847,7 @@ check_part() {
 
 # build <binary> <test file> <BUFFER_SIZE> <sources> [flags...]
 build() {
-    cc -g -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-result -DVERBOSE=$VERBOSE \
+    cc -g -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-result \
         -DBUFFER_SIZE="$3" "${@:5}" -I. "$TESTER/$2" "$TESTER/utils.c" $4 \
         -Wl,--wrap=malloc,--wrap=read -o "$1"
 }
@@ -704,15 +870,17 @@ asan_tests() {
 # builds every test binary in parallel, then queues their runs
 test_part() {
     local pfx=$1 list=$2 basics=$3 leaks=$4 tag=${1:0:1} srcs="${*:5}" t bs bin kind asan name builds=() issues=()
+    asan_ready
     step 🔨 "$(label "Test build")"
-    await asan
     for t in $basics; do for bs in $BUFFER_SIZES; do builds+=("basic:$t:$bs"); done; done
-    for bs in $EDGE_SIZES; do builds+=("edge:edge_tests.c:$bs"); done
+    for bs in $EDGE_SIZES; do builds+=("edge:basic_tests.c:$bs"); done
     for t in $leaks; do for bs in $VG_SIZES; do builds+=("leak:$t:$bs"); done; done
     for b in "${builds[@]}"; do
         IFS=: read -r kind t bs <<< "$b"
+        # Not at BUFFER_SIZE 10000000: huge static arrays can leave ASan no
+        # room for its shadow memory
         asan=""
-        [[ $kind != leak && $bs -le 9999 && $(rc asan) -eq 0 ]] && asan="-fsanitize=address -fno-omit-frame-pointer"
+        [[ $kind != leak && $bs -le 9999 ]] && asan=$ASAN
         job "b_$tag${t%.c}$bs" build "$TMP/$tag${t%.c}_bs$bs" "$t" "$bs" "$srcs" $asan
     done
     for b in "${builds[@]}"; do
@@ -729,8 +897,8 @@ test_part() {
         IFS=: read -r kind t bs <<< "$b"
         bin="$TMP/$tag${t%.c}_bs$bs"
         case $kind in
-            basic) queue "$list" "r_$tag${t%.c}$bs" asan_tests "${t%.c}" "$bin" "$t" "$bs" "$srcs" ;;
-            edge)  [[ -x $bin ]] && queue "$list" "r_${tag}edge$bs" lenient asan_tests "edge_tests" "$bin" "$t" "$bs" "$srcs" ;;
+            basic) queue "$list" "r_$tag${t%.c}$bs" asan_tests "${t%.c} · BUFFER_SIZE=$bs" "$bin" "$t" "$bs" "$srcs" ;;
+            edge)  [[ -x $bin ]] && queue "$list" "r_${tag}edge$bs" lenient asan_tests "${t%.c} · BUFFER_SIZE=$bs" "$bin" "$t" "$bs" "$srcs" ;;
             leak)  name=${t%.c}
                    [[ -n $pfx && $t != *_bonus.c ]] && name+=" (bonus build)"
                    queue "$list" "r_$tag${t%.c}$bs" memcheck "$name · BUFFER_SIZE=$bs" "$bin" ;;

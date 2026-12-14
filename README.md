@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/sys-harmony/gnl-fairy/actions/workflows/selftest.yml"><img alt="selftest" src="https://img.shields.io/github/actions/workflow/status/sys-harmony/gnl-fairy/selftest.yml?branch=main&style=flat-square&label=selftest&labelColor=0d1117"></a>
   <img alt="42 subject v14.3" src="https://img.shields.io/badge/42_subject-v14.3-a21caf?style=flat-square&labelColor=0d1117">
   <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-a21caf?style=flat-square&labelColor=0d1117&logo=linux&logoColor=white">
   <img alt="Bash 4.4+" src="https://img.shields.io/badge/Bash-4.4%2B-a21caf?style=flat-square&labelColor=0d1117&logo=gnubash&logoColor=white">
@@ -18,6 +19,8 @@ A tester for 42's **get_next_line** (subject v14.3). Every scenario at `BUFFER_S
 
 Part of a trio with [libft-fairy](https://github.com/sys-harmony/libft-fairy) and [printf-fairy](https://github.com/sys-harmony/printf-fairy): same display, same verdicts, same engine.
 
+**Under the hood:** a Bash driver checks the subject's rules while the test binaries build in parallel, then runs them on every core. Each test forks into its own process with a timeout, `-Wl,--wrap` makes `malloc` and `read` fail on demand, and AddressSanitizer and Valgrind reports come down to the faulty line of your code. One engine for the three testers, itself tested on every push against a reference project and known bugs.
+
 ## 🚀 Usage
 
 Clone it inside your get_next_line repository, then run it:
@@ -26,9 +29,12 @@ Clone it inside your get_next_line repository, then run it:
 git clone https://github.com/sys-harmony/gnl-fairy.git
 ./gnl-fairy/run.sh          # failing tests only
 ./gnl-fairy/run.sh -v       # every test, for every BUFFER_SIZE
+./gnl-fairy/run.sh --log    # failing tests here, every test in gnl-fairy/trace.log
 ```
 
-The exit status is `0` when everything passed (warnings included), `1` otherwise, so it fits in a script or a CI.
+The exit status is `0` when everything passed (warnings included), `1` otherwise, and `2` when the tester cannot run (a missing tool, an unknown option), so it fits in a script or a CI. Colors show on a terminal only, and never with `NO_COLOR` set: redirected to a file, the output is plain text.
+
+`--log` writes a trace to `gnl-fairy/trace.log`, or elsewhere with `--log=FILE`: what `-v` shows, without colors, under the date, the commits of the tester and of your project, the system, and the versions of `cc`, `valgrind` and `norminette`. One file to keep from a CI run or to show in an evaluation.
 
 ## 📊 Output
 
@@ -72,12 +78,12 @@ The exit status is `0` when everything passed (warnings included), `1` otherwise
 ║            OH NO... YOU FAILED!            ║
 ╚════════════════════════════════════════════╝
 
-✘ Tests · 31/213 tests failed · 4.60s
+✘ Tests · 31/204 tests failed · 4.60s
 ```
 
 Only what did not pass is listed, each time with its reason: the first line that differs (expected vs got), a crash signal or a timeout. Tests are built with `-g`: what follows points to your file and line.
 
-- An AddressSanitizer report comes in three lines: the error, the line of your code where it happens and its caller, and where the block was allocated or freed. A test that hits the same error as the one above says so in one line: one bug often fails many tests.
+- An AddressSanitizer report comes in three lines: the error, the line of your code where it happens and its caller, and the memory involved: where the block was allocated or freed, or the variable overrun. A test that hits the same error as the one above says so in one line: one bug often fails many tests.
 - Valgrind's findings come summed up, once per issue however many runs, `BUFFER_SIZE` and tests hit it: what it is (a leak, an invalid read...), the line of your code where it starts, its callers there, and the runs and tests that showed it. At most five issues show, all of them with `-v`.
 - The full reports are kept in `gnl-fairy/sanitizer.log` and `gnl-fairy/valgrind.log`, never printed: `-v` adds the tests that passed, not thousands of lines.
 
@@ -96,7 +102,7 @@ Warnings, for get_next_line:
 - anything going wrong with `BUFFER_SIZE` 0 or -1, outside the subject
 - a README that does not look like the subject's description, project files git does not track, or deleted but still committed
 - outside git, a `.c` with an active `main()` that the build does not use (a local test): left out of the checks, and named; a `main()` in a comment does not count, one left in a built source stays graded
-- `norminette` or `valgrind` missing: that check did not run
+- `norminette` or `valgrind` missing, or AddressSanitizer not working: that check did not run, and the tester says how to install or fix it
 
 ## 🧪 What is checked
 
@@ -128,30 +134,38 @@ Warnings, for get_next_line:
 ## 🔍 How it works
 
 - `BUFFER_SIZE` is a compile-time constant: every test binary is built for each size, all in parallel, then all run in parallel. Every core of the machine is used.
-- AddressSanitizer runs with the functional tests up to `BUFFER_SIZE` 9999, so an overflow fails even without a crash; a binary it cannot start (huge static arrays) is rebuilt without it.
+- AddressSanitizer runs with the functional tests up to `BUFFER_SIZE` 9999, Valgrind with the leak tests. ASan, compiled in, is fast enough for every test and catches overflows even without a crash, on the stack too; Valgrind, 20 to 50 times slower, catches leaks and uninitialised values. A binary ASan cannot start (huge static arrays) is rebuilt without it.
 - Every test runs in its own process with a timeout: a crash or an infinite loop fails that test only, and the remaining timeouts shrink to 1 second.
 - `-Wl,--wrap=malloc,--wrap=read` lets the tests make a `malloc` fail, make `read` fail on one fd or deliver a few bytes at a time, and watch what `read` is asked.
 - Expected lines come from the content itself (`gnl_expected_next`): a scenario is one line in a table.
+- The test binaries print every test and tag the lines only `-v` shows: one run gives the terminal its view, and the trace of `--log` the full one.
+
+## ✅ Self-test
+
+The tester is tested too. `selftest/project/` holds a reference project that must pass without a warning, `selftest/bugs/` one patch per bug the tester must catch, each with the lines it must report. `selftest/selftest.sh` runs the tester on all of them, as cloned in a project; GitHub Actions does it on every push and pull request, on Ubuntu 22.04 with `mawk` as on 42's machines and on the latest Ubuntu with `gawk`, and keeps the traces.
 
 ## 📋 Requirements
 
-Linux with `bash` 4.4+, `cc` (AddressSanitizer used when available), `nm`, `valgrind`, `norminette`, `perl` and coreutils.
+Linux with `bash` 4.4+, `cc` (AddressSanitizer used when available), `nm`, `valgrind`, `norminette` (`pipx install norminette`), `perl` and coreutils. A missing tool stops the run with the package that provides it; `valgrind` and `norminette` only skip their check.
 
 ## 📁 Structure
 
 ```
 gnl-fairy/
+├── .github/workflows/   # the self-test, on every push
 ├── assets/banner.svg    # this page's banner
 ├── LICENSE              # MIT
 ├── run.sh               # the steps; its "fairy core" is shared by the trio
 ├── utils.c              # malloc and read wrappers, reference split; the C fairy core
-├── gnl_fairy.h
-├── basic_tests.c        # mandatory scenarios
+├── gnl_fairy.h          # t_test, RUN_GROUP, the wrappers' controls
+├── basic_tests.c        # mandatory scenarios; at BUFFER_SIZE 0 and -1, warnings only
 ├── basic_tests_bonus.c  # several fds at once
-├── edge_tests.c         # BUFFER_SIZE 0 and -1, warnings only
 ├── leak_tests.c         # under Valgrind
-└── leak_tests_bonus.c   # under Valgrind, several fds
+├── leak_tests_bonus.c   # under Valgrind, several fds
+└── selftest/            # a reference project, the bugs it must catch
 ```
+
+Adding a test: one line in its group's table, a content (`{"name", .content = "..."}`) or a function.
 
 ## 💖 Credits
 
