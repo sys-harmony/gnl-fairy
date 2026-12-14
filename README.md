@@ -157,13 +157,15 @@ gnl-fairy/
 ├── LICENSE              # MIT
 ├── run.sh               # the steps; its "fairy core" is shared by the trio
 ├── utils.c              # malloc and read wrappers, reference split; the C fairy core
-├── gnl_fairy.h
+├── gnl_fairy.h          # t_test, RUN_GROUP, the wrappers' controls
 ├── basic_tests.c        # mandatory scenarios; at BUFFER_SIZE 0 and -1, warnings only
 ├── basic_tests_bonus.c  # several fds at once
 ├── leak_tests.c         # under Valgrind
 ├── leak_tests_bonus.c   # under Valgrind, several fds
 └── selftest/            # a reference project, the bugs it must catch
 ```
+
+Adding a test: one line in its group's table, a content (`{"name", .content = "..."}`) or a function.
 
 ## 💖 Credits
 
