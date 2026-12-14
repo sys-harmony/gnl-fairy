@@ -288,16 +288,17 @@ static int	project_frame(const char *line, char *out, size_t size) {
 	const char	*tester = getenv("FAIRY_TESTER_DIR");
 	char		fn[256];
 	char		path[4096];
+	const char	*l;
 	char		*p;
 	size_t		n;
 
 	/* the path may hold spaces: it runs to the end of the line */
-	if (!(p = strstr(line, " in ")) || sscanf(p + 4, "%255s", fn) != 1)
+	if (!(l = strstr(line, " in ")) || sscanf(l + 4, "%255s", fn) != 1)
 		return 0;
-	p += 4 + strlen(fn);
-	if (*p != ' ' || p[1] != '/')
+	l += 4 + strlen(fn);
+	if (*l != ' ' || l[1] != '/')
 		return 0;
-	snprintf(path, sizeof(path), "%s", p + 1);
+	snprintf(path, sizeof(path), "%s", l + 1);
 	if (!*cwd && !getcwd(cwd, sizeof(cwd)))
 		return 0;
 	n = strlen(cwd);
