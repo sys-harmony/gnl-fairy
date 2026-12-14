@@ -273,24 +273,34 @@ typedef struct s_asan {
 	char	kind[128];		/* heap-buffer-overflow, SEGV... */
 	char	access[64];		/* WRITE of size 1 */
 	char	at[2][512];		/* the faulting frame in the project, its caller there */
-	char	region[128];	/* 0 bytes to the right of 1-byte region */
+	char	region[256];	/* 0 bytes to the right of 1-byte region */
 	char	origin[16];		/* allocated, freed */
 	char	from[512];		/* the first project frame of that second stack */
 	char	hint[128];
+	char	file[256];		/* on the stack: the file of the variable's frame */
 	int		stack;			/* 1 in the faulting stack, 2 in the second, 3 past it */
+	int		frame;			/* on the stack: 1 before the variable's frame, 2 after */
 }	t_asan;
+
+/* under: path is in dir */
+static int	under(const char *path, const char *dir) {
+	size_t	n = dir ? strlen(dir) : 0;
+
+	return n && !strncmp(path, dir, n) && path[n] == '/';
+}
 
 /* project_frame: a sanitizer stack line ("#0 0x4cf155 in fn /path/f.c:27:12")
  * as "fn (f.c:27)" when it is the project's code: a source under the current
- * directory (the project), outside the tester. 0 otherwise. */
+ * directory (the project) or in a copy of it under FAIRY_TMP, outside the
+ * tester. 0 otherwise. */
 static int	project_frame(const char *line, char *out, size_t size) {
 	static char	cwd[4096];
-	const char	*tester = getenv("FAIRY_TESTER_DIR");
+	const char	*tmp = getenv("FAIRY_TMP");
 	char		fn[256];
 	char		path[4096];
 	const char	*l;
+	char		*rel;
 	char		*p;
-	size_t		n;
 
 	/* the path may hold spaces: it runs to the end of the line */
 	if (!(l = strstr(line, " in ")) || sscanf(l + 4, "%255s", fn) != 1)
@@ -299,25 +309,46 @@ static int	project_frame(const char *line, char *out, size_t size) {
 	if (*l != ' ' || l[1] != '/')
 		return 0;
 	snprintf(path, sizeof(path), "%s", l + 1);
-	if (!*cwd && !getcwd(cwd, sizeof(cwd)))
+	if ((!*cwd && !getcwd(cwd, sizeof(cwd))) || under(path, getenv("FAIRY_TESTER_DIR")))
 		return 0;
-	n = strlen(cwd);
-	if (strncmp(path, cwd, n) || path[n] != '/')
+	if (under(path, cwd))
+		rel = path + strlen(cwd) + 1;
+	else if (under(path, tmp) && (rel = strchr(path + strlen(tmp) + 1, '/')))
+		rel++;		/* past the copy's own directory */
+	else
 		return 0;
-	n = tester ? strlen(tester) : 0;
-	if (n && !strncmp(path, tester, n) && path[n] == '/')
-		return 0;
-	p = strrchr(path, '/');
-	if ((p = strchr(p, ':')) && (p = strchr(p + 1, ':')))
+	p = strrchr(rel, '/');
+	if ((p = strchr(p ? p : rel, ':')) && (p = strchr(p + 1, ':')))
 		*p = '\0';		/* the column */
-	snprintf(out, size, "%s (%s)", fn, path + strlen(cwd) + 1);
+	snprintf(out, size, "%s (%s)", fn, rel);
 	return 1;
+}
+
+/* On the stack, the variable the access missed, from its line in the report
+ * ("[32, 43) 'buf' (line 16) <== Memory access at offset 43 overflows this
+ * variable"): "overflows 'buf' (ft_itoa.c:16)". */
+static void	asan_variable(t_asan *a, const char *l, const char *p) {
+	const char	*name = strchr(l, '\'');
+	const char	*end = name ? strchr(name + 1, '\'') : NULL;
+	const char	*verb = p + strspn(p, "0123456789 ");
+	int			line = 0;
+
+	if (!end || end > p)
+		return ;
+	if (!strncmp(verb, "is ", 3))
+		verb += 3;
+	sscanf(end + 1, " (line %d)", &line);
+	snprintf(a->region, sizeof(a->region), "%.*s '%.*s'", (int)(strstr(verb, " this") ? strstr(verb, " this") - verb : 0),
+		verb, (int)(end - name - 1), name + 1);
+	if (line && a->file[0])
+		snprintf(a->region + strlen(a->region), sizeof(a->region) - strlen(a->region), " (%s:%d)", a->file, line);
 }
 
 /* Reads one line of a sanitizer report into a. */
 static void	asan_line(t_asan *a, const char *l) {
 	char		frame[512];
 	const char	*p;
+	const char	*q;
 
 	if ((p = strstr(l, "AddressSanitizer: ")) && !a->kind[0]) {
 		p += 18;
@@ -330,8 +361,30 @@ static void	asan_line(t_asan *a, const char *l) {
 		snprintf(a->access, sizeof(a->access), "%.*s", (int)strcspn(l + 26, " "), l + 26);
 	else if (!strncmp(l, "Hint: ", 6))
 		snprintf(a->hint, sizeof(a->hint), "%s", l + 6);
-	else if ((p = strstr(l, " is located ")) && !a->region[0])
-		snprintf(a->region, sizeof(a->region), "%.*s", (int)strcspn(p + 12, "[") - (strchr(p + 12, '[') ? 1 : 0), p + 12);
+	else if ((p = strstr(l, " is located ")) && !a->region[0]) {
+		p += 12;
+		if (!strncmp(p, "in stack of ", 12)) {	/* the frame and its variables follow */
+			a->frame = 1;
+			a->stack = 3;
+			snprintf(a->region, sizeof(a->region), "on the stack");
+		} else if ((q = strstr(p, " defined in '"))) {	/* "... 'g' defined in 'f.c:3:13' (0x...)" */
+			char	where[256];
+			char	*col;
+
+			snprintf(where, sizeof(where), "%.*s", (int)strcspn(q + 13, "'"), q + 13);
+			if ((col = strrchr(where, ':')) && col != strchr(where, ':'))
+				*col = '\0';
+			snprintf(a->region, sizeof(a->region), "%.*s (%s)", (int)(q - p), p, where);
+		} else {	/* without the addresses: " [0x..., 0x...)" */
+			q = strstr(p, " [");
+			snprintf(a->region, sizeof(a->region), "%.*s", (int)(q ? q - p : (long)strlen(p)), p);
+		}
+	} else if (a->frame == 1 && l[strspn(l, " ")] == '#') {
+		a->frame = 2;
+		if (project_frame(l, frame, sizeof(frame)) && (p = strchr(frame, '(')) && (q = strrchr(p, ':')))
+			snprintf(a->file, sizeof(a->file), "%.*s", (int)(q - p - 1), p + 1);
+	} else if (a->frame && (p = strstr(l, "<== Memory access at offset ")))
+		asan_variable(a, l, p + 28);
 	else if (strstr(l, "allocated by thread") || strstr(l, "freed by thread")) {
 		if (a->stack < 2 && !strstr(l, "previously"))
 			snprintf(a->origin, sizeof(a->origin), "%s", strstr(l, "freed by") ? "freed" : "allocated");

@@ -48,6 +48,7 @@ fi
 TMP=$(mktemp -d "/tmp/$TESTER.XXXXXX") || exit 1
 export FAIRY_STATS=$TMP/stats   # each test binary appends "passed failed warned", a Valgrind run "... vg"
 export FAIRY_TESTER_DIR=$TESTER_DIR  # the test binaries tell the project's code from the tester's
+export FAIRY_TMP=$TMP               # and from the copies of the project made there
 VG_LOG=$TESTER_DIR/valgrind.log # the full reports of the Valgrind runs that found something
 export FAIRY_SANITIZER_LOG=$TESTER/sanitizer.log    # the full sanitizer reports (relative: shown as is)
 rm -f "$VG_LOG" "$FAIRY_SANITIZER_LOG"
