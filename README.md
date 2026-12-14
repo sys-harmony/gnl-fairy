@@ -28,7 +28,7 @@ git clone https://github.com/sys-harmony/gnl-fairy.git
 ./gnl-fairy/run.sh -v       # every test, for every BUFFER_SIZE
 ```
 
-The exit status is `0` when everything passed (warnings included), `1` otherwise, so it fits in a script or a CI.
+The exit status is `0` when everything passed (warnings included), `1` otherwise, so it fits in a script or a CI. Colors show on a terminal only, and never with `NO_COLOR` set: redirected to a file, the output is plain text.
 
 ## 📊 Output
 

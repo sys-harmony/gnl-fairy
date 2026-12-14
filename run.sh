@@ -8,9 +8,14 @@
 
 set -u
 
-RED=$'\033[31m' GREEN=$'\033[32m' YELLOW=$'\033[33m' PINK=$'\033[95m'
-BOLD=$'\033[1m' DIM=$'\033[2m' RESET=$'\033[0m'
-WIDTH=46                        # banner width; every status word ends there
+# Colors on a terminal only, and never with NO_COLOR set (no-color.org)
+if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
+    RED=$'\033[31m' GREEN=$'\033[32m' YELLOW=$'\033[33m' PINK=$'\033[95m'
+    BOLD=$'\033[1m' DIM=$'\033[2m' RESET=$'\033[0m'
+else
+    RED="" GREEN="" YELLOW="" PINK="" BOLD="" DIM="" RESET=""
+fi
+WIDTH=46                       # banner width; every status word ends there
 JOBS=$(nproc 2> /dev/null || echo 4)
 VERBOSE=0
 
@@ -63,7 +68,10 @@ note() { status "$BOLD" "$1"; }
 verdict() { if [[ $# -eq 0 ]]; then ok; else fail; for i in "$@"; do say "$i"; done; fi; }
 
 say()   { printf '   ↳ %s\n' "$*"; }          # one detail line under a step
-quote() { sed 's/^/     /'; }                  # indents what it reads
+quote() { plain | sed 's/^/     /'; }          # indents what it reads
+# plain: what it reads, without color codes when colors are off: the test
+# binaries and norminette always print them
+plain() { if [[ -n $RESET ]]; then cat; else sed 's/\x1b\[[0-9;]*m//g'; fi; }
 
 # section <title>: the header of a block of results, as test binaries print it
 section() {
@@ -560,7 +568,7 @@ run_queue() {
     case $worst in 0) ok ;; 2) warn ;; *) fail ;; esac
     for name in "${runs[@]}"; do
         [[ -s $TMP/$name.log ]] && SEP=1
-        cat "$TMP/$name.log"
+        plain < "$TMP/$name.log"
     done
     vg_summary "${runs[@]}" && SEP=1
 }
