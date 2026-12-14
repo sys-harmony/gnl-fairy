@@ -142,7 +142,7 @@ Warnings, for get_next_line:
 
 ## ✅ Self-test
 
-The tester is tested too. `selftest/project/` holds a reference project that must pass without a warning, `selftest/bugs/` one patch per bug the tester must catch, each with the lines it must report. `selftest/selftest.sh` runs the tester on all of them, as cloned in a project; GitHub Actions does it on every push and pull request, on Ubuntu 22.04 as on 42's machines and on the latest Ubuntu, and keeps the traces.
+The tester is tested too. `selftest/project/` holds a reference project that must pass without a warning, `selftest/bugs/` one patch per bug the tester must catch, each with the lines it must report. `selftest/selftest.sh` runs the tester on all of them, as cloned in a project; GitHub Actions does it on every push and pull request, on Ubuntu 22.04 with `mawk` as on 42's machines and on the latest Ubuntu with `gawk`, and keeps the traces.
 
 ## 📋 Requirements
 

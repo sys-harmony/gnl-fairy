@@ -8,20 +8,26 @@ on:
 
 jobs:
   selftest:
-    name: selftest (${{ matrix.os }})
+    name: selftest (${{ matrix.os }}, ${{ matrix.awk }})
     strategy:
       fail-fast: false
       matrix:
-        # 22.04 as on 42's machines, and the latest Ubuntu
-        os: [ubuntu-22.04, ubuntu-latest]
+        # 22.04 with mawk, its default awk, as on 42's machines; the latest
+        # Ubuntu with gawk
+        include:
+          - os: ubuntu-22.04
+            awk: mawk
+          - os: ubuntu-latest
+            awk: gawk
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install valgrind and norminette
+      - name: Install valgrind, ${{ matrix.awk }} and norminette
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq valgrind
+          sudo apt-get install -y -qq valgrind ${{ matrix.awk }}
+          sudo update-alternatives --set awk /usr/bin/${{ matrix.awk }}
           pipx install norminette
 
       # AddressSanitizer may crash at start when mmap is randomized with more bits
