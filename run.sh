@@ -371,6 +371,31 @@ emitted() {
     [[ $1 =~ ^(memset|memcpy|memmove|__stack_chk_fail|_GLOBAL_OFFSET_TABLE_)$ ]] && ! grep -qw -- "$1" "$TMP/code"
 }
 
+# ---- AddressSanitizer --------------------------------------------------------
+# In the functional tests it catches overflows and uses after free where they
+# happen, crash or not. Leaks stay Valgrind's: it cannot run a sanitized
+# binary. asan_start tries ASan in the background; asan_ready sets ASAN to its
+# flags, or empty, with a warning once, when it does not work here.
+ASAN_FLAGS="-fsanitize=address -fno-omit-frame-pointer"
+export ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1
+asan_start() {
+    printf 'int main(void) { return 0; }\n' > "$TMP/probe.c"
+    job asan sh -c "cc $ASAN_FLAGS '$TMP/probe.c' -o '$TMP/probe' && timeout 10 '$TMP/probe'"
+}
+asan_ready() {
+    await asan
+    ASAN=$ASAN_FLAGS
+    [[ $(rc asan) -eq 0 ]] && return
+    ASAN=""
+    [[ -n ${ASAN_SAID:-} ]] && return
+    ASAN_SAID=1
+    step 🧯 AddressSanitizer
+    warn; say "does not work here: memory errors are caught only when they crash"
+    head -n 1 "$TMP/asan.log" | cut -c 1-100 | quote
+    # built but stopped: older ASan versions fail on kernels with more ASLR entropy
+    [[ -x $TMP/probe ]] && say "if the kernel is recent: sudo sysctl vm.mmap_rnd_bits=28"
+}
+
 # ---- test runs ---------------------------------------------------------------
 # died <status>: why a run under timeout ended badly
 died() {
@@ -715,13 +740,7 @@ KEEP="$MANDATORY $BONUS_FILES"      # no Makefile: these are the files, whatever
 banner GNL-FAIRY BUFFER_SIZE "$BUFFER_SIZES, under Valgrind $VG_SIZES, outside the subject $EDGE_SIZES"
 require cc nm size timeout
 norm_start
-
-# AddressSanitizer catches overflows in every functional test, when the
-# toolchain has it; never at BUFFER_SIZE 10000000, whose huge static arrays
-# can leave no room for its shadow memory. Leaks stay Valgrind's job.
-printf 'int main(void){return 0;}\n' > "$TMP/probe.c"
-job asan sh -c "cc -fsanitize=address '$TMP/probe.c' -o '$TMP/probe' && '$TMP/probe'"
-export ASAN_OPTIONS=detect_leaks=0
+asan_start
 
 step 🔖 Version
 BONUS=0
@@ -849,15 +868,17 @@ asan_tests() {
 # builds every test binary in parallel, then queues their runs
 test_part() {
     local pfx=$1 list=$2 basics=$3 leaks=$4 tag=${1:0:1} srcs="${*:5}" t bs bin kind asan name builds=() issues=()
+    asan_ready
     step 🔨 "$(label "Test build")"
-    await asan
     for t in $basics; do for bs in $BUFFER_SIZES; do builds+=("basic:$t:$bs"); done; done
     for bs in $EDGE_SIZES; do builds+=("edge:basic_tests.c:$bs"); done
     for t in $leaks; do for bs in $VG_SIZES; do builds+=("leak:$t:$bs"); done; done
     for b in "${builds[@]}"; do
         IFS=: read -r kind t bs <<< "$b"
+        # Not at BUFFER_SIZE 10000000: huge static arrays can leave ASan no
+        # room for its shadow memory
         asan=""
-        [[ $kind != leak && $bs -le 9999 && $(rc asan) -eq 0 ]] && asan="-fsanitize=address -fno-omit-frame-pointer"
+        [[ $kind != leak && $bs -le 9999 ]] && asan=$ASAN
         job "b_$tag${t%.c}$bs" build "$TMP/$tag${t%.c}_bs$bs" "$t" "$bs" "$srcs" $asan
     done
     for b in "${builds[@]}"; do

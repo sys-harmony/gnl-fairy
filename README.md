@@ -83,7 +83,7 @@ The exit status is `0` when everything passed (warnings included), `1` otherwise
 
 Only what did not pass is listed, each time with its reason: the first line that differs (expected vs got), a crash signal or a timeout. Tests are built with `-g`: what follows points to your file and line.
 
-- An AddressSanitizer report comes in three lines: the error, the line of your code where it happens and its caller, and where the block was allocated or freed. A test that hits the same error as the one above says so in one line: one bug often fails many tests.
+- An AddressSanitizer report comes in three lines: the error, the line of your code where it happens and its caller, and the memory involved: where the block was allocated or freed, or the variable overrun. A test that hits the same error as the one above says so in one line: one bug often fails many tests.
 - Valgrind's findings come summed up, once per issue however many runs, `BUFFER_SIZE` and tests hit it: what it is (a leak, an invalid read...), the line of your code where it starts, its callers there, and the runs and tests that showed it. At most five issues show, all of them with `-v`.
 - The full reports are kept in `gnl-fairy/sanitizer.log` and `gnl-fairy/valgrind.log`, never printed: `-v` adds the tests that passed, not thousands of lines.
 
@@ -102,7 +102,7 @@ Warnings, for get_next_line:
 - anything going wrong with `BUFFER_SIZE` 0 or -1, outside the subject
 - a README that does not look like the subject's description, project files git does not track, or deleted but still committed
 - outside git, a `.c` with an active `main()` that the build does not use (a local test): left out of the checks, and named; a `main()` in a comment does not count, one left in a built source stays graded
-- `norminette` or `valgrind` missing: that check did not run, and the tester gives the command that installs it
+- `norminette` or `valgrind` missing, or AddressSanitizer not working: that check did not run, and the tester says how to install or fix it
 
 ## 🧪 What is checked
 
@@ -134,7 +134,7 @@ Warnings, for get_next_line:
 ## 🔍 How it works
 
 - `BUFFER_SIZE` is a compile-time constant: every test binary is built for each size, all in parallel, then all run in parallel. Every core of the machine is used.
-- AddressSanitizer runs with the functional tests up to `BUFFER_SIZE` 9999, so an overflow fails even without a crash; a binary it cannot start (huge static arrays) is rebuilt without it.
+- AddressSanitizer runs with the functional tests up to `BUFFER_SIZE` 9999, Valgrind with the leak tests. ASan, compiled in, is fast enough for every test and catches overflows even without a crash, on the stack too; Valgrind, 20 to 50 times slower, catches leaks and uninitialised values. A binary ASan cannot start (huge static arrays) is rebuilt without it.
 - Every test runs in its own process with a timeout: a crash or an infinite loop fails that test only, and the remaining timeouts shrink to 1 second.
 - `-Wl,--wrap=malloc,--wrap=read` lets the tests make a `malloc` fail, make `read` fail on one fd or deliver a few bytes at a time, and watch what `read` is asked.
 - Expected lines come from the content itself (`gnl_expected_next`): a scenario is one line in a table.
