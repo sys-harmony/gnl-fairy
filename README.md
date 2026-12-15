@@ -13,13 +13,13 @@
   <img alt="license MIT" src="https://img.shields.io/badge/license-MIT-a21caf?style=flat-square&labelColor=0d1117">
 </p>
 
-<p align="center"><sub>Parallel fork-per-test runner in C and Bash · fault injection through <code>--wrap</code> · one engine shared by three testers</sub></p>
+<p align="center"><sub>Parallel fork-per-test runner in C and Bash · fault injection through <code>--wrap</code> · one engine shared by four testers</sub></p>
 
 A tester for 42's **get_next_line** (subject v14.3). Every scenario at `BUFFER_SIZE` 1, 42, 9999 and 10000000, under AddressSanitizer, Valgrind, fault injection on `read` and `malloc`, plus every check the subject asks for, in about 5 seconds.
 
-Part of a trio with [libft-fairy](https://github.com/sys-harmony/libft-fairy) and [printf-fairy](https://github.com/sys-harmony/printf-fairy): same display, same verdicts, same engine.
+One of four testers, with [libft-fairy](https://github.com/sys-harmony/libft-fairy), [printf-fairy](https://github.com/sys-harmony/printf-fairy) and [codexion-fairy](https://github.com/sys-harmony/codexion-fairy): same display, same verdicts, same engine.
 
-**Under the hood:** a Bash driver checks the subject's rules while the test binaries build in parallel, then runs them on every core. Each test forks into its own process with a timeout, `-Wl,--wrap` makes `malloc` and `read` fail on demand, and AddressSanitizer and Valgrind reports come down to the faulty line of your code. One engine for the three testers, itself tested on every push against a reference project and known bugs.
+**Under the hood:** a Bash driver checks the subject's rules while the test binaries build in parallel, then runs them on every core. Each test forks into its own process with a timeout, `-Wl,--wrap` makes `malloc` and `read` fail on demand, and AddressSanitizer and Valgrind reports come down to the faulty line of your code. One engine for the four testers, itself tested on every push against a reference project and known bugs.
 
 ## 🚀 Usage
 
@@ -60,13 +60,13 @@ The exit status is `0` when everything passed (warnings included), `1` otherwise
 🔨 Bonus test build ..................... Done
 🧪 Tests .............................. Failed
 
-── lines · BUFFER_SIZE=1 ────────────────────
+── lines · BUFFER_SIZE=1 ─────────────────────
 [KO] one char, no newline
      ↳ line 1: expected "a", got NULL
 [KO] three lines, no trailing newline
      ↳ line 3: expected "line3", got NULL
 
-── long lines · BUFFER_SIZE=1 ───────────────
+── long lines · BUFFER_SIZE=1 ────────────────
 [KO] 5000-char line, no newline
      ↳ line 1: expected "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"… (5000 chars), got NULL
 …
@@ -102,7 +102,7 @@ Warnings, for get_next_line:
 - anything going wrong with `BUFFER_SIZE` 0 or -1, outside the subject
 - a README that does not look like the subject's description, project files git does not track, or deleted but still committed
 - outside git, a `.c` with an active `main()` that the build does not use (a local test): left out of the checks, and named; a `main()` in a comment does not count, one left in a built source stays graded
-- `norminette` or `valgrind` missing, or AddressSanitizer not working: that check did not run, and the tester says how to install or fix it
+- `norminette` or `valgrind` missing, `valgrind` or AddressSanitizer not working: that check did not run, and the tester says how to install or fix it
 
 ## 🧪 What is checked
 
@@ -155,7 +155,7 @@ gnl-fairy/
 ├── .github/workflows/   # the self-test, on every push
 ├── assets/banner.svg    # this page's banner
 ├── LICENSE              # MIT
-├── run.sh               # the steps; its "fairy core" is shared by the trio
+├── run.sh               # the steps; its "fairy core" is shared by the four testers
 ├── utils.c              # malloc and read wrappers, reference split; the C fairy core
 ├── gnl_fairy.h          # t_test, RUN_GROUP, the wrappers' controls
 ├── basic_tests.c        # mandatory scenarios; at BUFFER_SIZE 0 and -1, warnings only

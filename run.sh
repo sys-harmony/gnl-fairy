@@ -3,8 +3,8 @@
 # Clone it inside your get_next_line repository, then: ./run.sh [-v|--verbose] [--log[=FILE]]
 
 # ═════════════════════════════════ fairy core ═════════════════════════════════
-# Identical in libft-fairy, printf-fairy and gnl-fairy: display, steps, the
-# checks the three subjects share, and the parallel test runner.
+# Identical in the four fairy testers (libft, printf, gnl, codexion): display,
+# steps, the checks their subjects share, and the parallel test runner.
 
 set -u
 
@@ -236,7 +236,7 @@ job() {
 await() { local n; for n in "$@"; do wait "${PIDS[$n]}" 2> /dev/null; done; }
 rc() { cat "$TMP/$1.rc" 2> /dev/null || echo 1; }
 
-# ---- checks shared by the three subjects -------------------------------------
+# ---- checks shared by the subjects -------------------------------------------
 in_git() { git rev-parse --is-inside-work-tree > /dev/null 2>&1; }
 
 # local_test <file>: a .c with an active main() (comments do not count: a test
@@ -396,6 +396,13 @@ asan_ready() {
     [[ -x $TMP/probe ]] && say "if the kernel is recent: sudo sysctl vm.mmap_rnd_bits=28"
 }
 
+# ---- Valgrind ----------------------------------------------------------------
+# Without the debug symbols of the C library, it may not start, or accuse
+# correct code. valgrind_start tries it in the background; valgrind_ready sets
+# VALGRIND: 0 when it works, 127 when it is not there.
+valgrind_start() { job valgrind valgrind --error-exitcode=1 true; }
+valgrind_ready() { await valgrind; VALGRIND=$(rc valgrind); }
+
 # ---- test runs ---------------------------------------------------------------
 # died <status>: why a run under timeout ended badly
 died() {
@@ -435,7 +442,7 @@ tests() {
 memcheck() {
     local log=$TMP/vg.$BASHPID rc note="" mode=KO
     echo "$1" > "$TMP/$JOB.vgt"
-    if ! command -v valgrind > /dev/null; then      # vg_summary says it once
+    if [[ $VALGRIND -ne 0 ]]; then      # vg_summary says it once
         echo "0 0 1 vg" >> "$FAIRY_STATS"
         return 2
     fi
@@ -585,9 +592,19 @@ vg_summary() {
         { printf '═══ %s\n\n' "$(cat "$TMP/$name.vgt")"; cat "$TMP/$name.vgraw"; echo; } >> "$VG_LOG"
     done
     [[ $total -eq 0 ]] && return
-    if ! command -v valgrind > /dev/null; then
-        section "valgrind"; say "valgrind not found: leaks NOT checked"
-        say "to install it: $(install_hint valgrind)"
+    if [[ $VALGRIND -ne 0 ]]; then
+        section "valgrind"
+        if [[ $VALGRIND -eq 127 ]]; then
+            say "valgrind not found: leaks NOT checked"
+            say "to install it: $(install_hint valgrind)"
+        else
+            say "valgrind does not work here: leaks NOT checked"
+            if grep -q "function redirection" "$TMP/valgrind.log"; then
+                say "it needs the debug symbols of the C library: $(install_hint libc6-dbg)"
+            else
+                tail -n 3 "$TMP/valgrind.log" | cut -c 1-100 | quote
+            fi
+        fi
         SEP=3
         return
     fi
@@ -743,6 +760,7 @@ banner GNL-FAIRY BUFFER_SIZE "$BUFFER_SIZES, under Valgrind $VG_SIZES, outside t
 require cc nm size timeout
 norm_start
 asan_start
+valgrind_start
 
 step 🔖 Version
 BONUS=0
@@ -871,6 +889,7 @@ asan_tests() {
 test_part() {
     local pfx=$1 list=$2 basics=$3 leaks=$4 tag=${1:0:1} srcs="${*:5}" t bs bin kind asan name builds=() issues=()
     asan_ready
+    valgrind_ready
     step 🔨 "$(label "Test build")"
     for t in $basics; do for bs in $BUFFER_SIZES; do builds+=("basic:$t:$bs"); done; done
     for bs in $EDGE_SIZES; do builds+=("edge:basic_tests.c:$bs"); done
