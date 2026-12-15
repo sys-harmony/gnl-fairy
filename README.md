@@ -60,13 +60,13 @@ The exit status is `0` when everything passed (warnings included), `1` otherwise
 🔨 Bonus test build ..................... Done
 🧪 Tests .............................. Failed
 
-── lines · BUFFER_SIZE=1 ────────────────────
+── lines · BUFFER_SIZE=1 ─────────────────────
 [KO] one char, no newline
      ↳ line 1: expected "a", got NULL
 [KO] three lines, no trailing newline
      ↳ line 3: expected "line3", got NULL
 
-── long lines · BUFFER_SIZE=1 ───────────────
+── long lines · BUFFER_SIZE=1 ────────────────
 [KO] 5000-char line, no newline
      ↳ line 1: expected "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"… (5000 chars), got NULL
 …
