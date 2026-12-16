@@ -2,14 +2,21 @@
 # selftest.sh [case...]: the tester tests itself. It must pass the reference
 # project in project/ without a warning, and fail each copy of it that a patch
 # of bugs/ breaks, with every line the patch's header expects ("expect: ...";
-# "exit: 0" for a bug that only warns). With SELFTEST_LOGS set to a folder,
-# the trace of each run is kept there.
+# "exit: 0" for a bug that only warns). All are solutions to the subject, hence
+# in a private repository: fairy-selftest, cloned beside this one, or the folder
+# SELFTEST_FIXTURES names. With SELFTEST_LOGS set to a folder, the trace of each
+# run is kept there.
 
 set -u
 
 SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(dirname "$SELF")
 TESTER=$(basename "$REPO")
+FIXTURES=${SELFTEST_FIXTURES:-$(dirname "$REPO")/fairy-selftest/${TESTER%-fairy}}
+[[ -d $FIXTURES/project && -d $FIXTURES/bugs ]] || {
+    echo "$0: no project or bugs in $FIXTURES: they are solutions, hence in a private repository" >&2
+    exit 2
+}
 WORK=$(mktemp -d "/tmp/$TESTER-selftest.XXXXXX") || exit 1
 trap 'rm -rf "$WORK"' EXIT
 [[ -z ${SELFTEST_LOGS:-} ]] || mkdir -p "$SELFTEST_LOGS" || exit 1
@@ -18,7 +25,7 @@ trap 'rm -rf "$WORK"' EXIT
 # reference project, the patch applied; says whether it did what was expected
 check() {
     local name=$1 patch=${2:-} dir=$WORK/$1 want=0 rc line issues=()
-    mkdir "$dir" && cp -R "$SELF/project/." "$dir" || return 1
+    mkdir "$dir" && cp -R "$FIXTURES/project/." "$dir" || return 1
     if [[ -n $patch ]]; then
         patch -s -p1 -d "$dir" < "$patch" || { echo "✘ $name: the patch does not apply"; return 1; }
         want=$(sed -n 's/^exit: //p' "$patch")
@@ -46,8 +53,8 @@ check() {
 
 failed=0
 cases=("$@")
-[[ $# -gt 0 ]] || cases=(reference $(cd "$SELF/bugs" && ls *.patch | sed 's/\.patch$//'))
+[[ $# -gt 0 ]] || cases=(reference $(cd "$FIXTURES/bugs" && ls *.patch | sed 's/\.patch$//'))
 for name in "${cases[@]}"; do
-    if [[ $name == reference ]]; then check reference; else check "$name" "$SELF/bugs/$name.patch"; fi || failed=1
+    if [[ $name == reference ]]; then check reference; else check "$name" "$FIXTURES/bugs/$name.patch"; fi || failed=1
 done
 exit $failed
