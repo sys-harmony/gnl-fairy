@@ -94,7 +94,7 @@ A failure whose reason repeats an earlier one is not shown again: the first one 
 
 ## ⚖️ Failures and warnings
 
-A **failure** is a bug or a clear subject violation. A **warning** is something debatable: worth a look, maybe a question from your evaluator, never a failure. A working get_next_line passes. Under the green or red verdict, a yellow line says so when there are warnings above, a failed run included.
+A **failure** is a bug or a clear subject violation. A **warning** is something debatable: worth a look, maybe a question from your evaluator, never a failure; a test that only warns shows `[WARN]`, not `[KO]`. A working get_next_line passes. Under the green or red verdict, a yellow line says so when there are warnings above, a failed run included.
 
 Warnings, for get_next_line:
 
